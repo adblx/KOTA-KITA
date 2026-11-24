@@ -1,0 +1,13 @@
+.env
+env
+config.json
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+data/*.sqlite3
+data/*.db
+data/backups/
+data/reports/
+violations.json
+pending_punishments.json

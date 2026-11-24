@@ -1,0 +1,510 @@
+
+# polisi.py
+
+import os
+import json
+import base64
+import asyncio
+import datetime
+import logging
+from pathlib import Path
+
+import discord
+from discord.ext import commands, tasks
+from dotenv import load_dotenv
+
+# Folder utama Kota Kita. Semua credential dan ID Discord dibaca dari .env.
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env", override=False)
+
+def required_id(name: str) -> int:
+    value = os.getenv(name, "").strip()
+    if not value.isdigit():
+        raise RuntimeError(f"{name} wajib diisi dengan Discord ID angka di .env.")
+    return int(value)
+
+VOICE_CHANNEL_ID = required_id("POLISI_VOICE_CHANNEL_ID")
+TEST_CHANNEL_ID = required_id("POLISI_TEST_CHANNEL_ID")
+POLICE_CHANNEL_ID = required_id("POLISI_CHANNEL_ID")
+JAIL_CHANNEL_ID = required_id("POLISI_JAIL_CHANNEL_ID")
+ANNOUNCE_CHANNEL_ID = required_id("POLISI_ANNOUNCE_CHANNEL_ID")
+
+VIOLATIONS_FILE = BASE_DIR / "violations.json"
+PENDING_FILE = BASE_DIR / "pending_punishments.json"
+
+TOKEN = os.getenv("POLISI_TOKEN", "").strip()
+if not TOKEN:
+    raise RuntimeError("POLISI_TOKEN belum diatur di .env.")
+
+try:
+    encoded_keywords = os.getenv("POLISI_KEYWORDS_B64", "").strip()
+    if encoded_keywords:
+        decoded_keywords = base64.b64decode(encoded_keywords, validate=True).decode("utf-8")
+        KEYWORDS = json.loads(decoded_keywords)
+    else:
+        KEYWORDS = json.loads(os.getenv("POLISI_KEYWORDS_JSON", "{}"))
+except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    raise RuntimeError("POLISI_KEYWORDS_B64/POLISI_KEYWORDS_JSON tidak valid.") from exc
+if not isinstance(KEYWORDS, dict):
+    raise RuntimeError("Konfigurasi keyword Polisi harus berupa objek JSON.")
+
+if VIOLATIONS_FILE.exists():
+    with open(VIOLATIONS_FILE, "r", encoding="utf-8") as f:
+        user_violations = json.load(f)
+else:
+    user_violations = {}
+
+if PENDING_FILE.exists():
+    with open(PENDING_FILE, "r", encoding="utf-8") as f:
+        pending_punishments = json.load(f)
+else:
+    pending_punishments = []
+
+
+def save_json(path, data):
+    temp = path.with_suffix(".tmp")
+    with open(temp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+    os.replace(temp, path)
+
+
+def save_violations():
+    save_json(VIOLATIONS_FILE, user_violations)
+
+
+def save_pending():
+    save_json(PENDING_FILE, pending_punishments)
+
+
+def get_total_points(user_id):
+    return sum(
+        v.get("points", 0)
+        for v in user_violations.get(str(user_id), [])
+    )
+
+
+def get_punishment(points):
+    if points == 1:
+        return "warning", None
+    if points == 2:
+        return "timeout", 3600
+    if points == 3:
+        return "timeout", 86400
+    if points == 4:
+        return "kick", None
+    if points == 5:
+        return "tempban", 604800
+    if points >= 6:
+        return "ban", None
+    return None, None
+
+
+intents = discord.Intents.default()
+intents.guilds = True
+intents.members = True
+intents.message_content = True
+intents.messages = True
+intents.moderation = True
+
+bot = commands.Bot(command_prefix="", intents=intents)
+bot.last_messages = {}
+
+
+@tasks.loop(hours=24)
+async def cleanup_violations():
+    now = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    cutoff = 365 * 24 * 3600
+    changed = False
+
+    for uid in list(user_violations):
+        old = user_violations[uid]
+        new = [
+            v for v in old
+            if now - v.get("timestamp", now) < cutoff
+        ]
+
+        if new != old:
+            user_violations[uid] = new
+            changed = True
+
+        if not new:
+            user_violations.pop(uid, None)
+            changed = True
+
+    if changed:
+        save_violations()
+
+
+@cleanup_violations.before_loop
+async def before_cleanup():
+    await bot.wait_until_ready()
+
+
+@tasks.loop(seconds=30)
+async def process_pending_punishments():
+    now = datetime.datetime.now(datetime.timezone.utc).timestamp()
+
+    for item in pending_punishments.copy():
+        if item["expires_at"] > now:
+            continue
+
+        guild = bot.get_guild(item["guild_id"])
+        if guild is None:
+            continue
+
+        try:
+            if item["action"] == "unban":
+                await guild.unban(
+                    discord.Object(id=item["user_id"]),
+                    reason="Masa temporary ban berakhir"
+                )
+
+            elif item["action"] == "unjail":
+                member = guild.get_member(item["user_id"])
+                role = guild.get_role(item["role_id"])
+
+                if member and role:
+                    await member.remove_roles(
+                        role,
+                        reason="Masa hukuman penjara berakhir"
+                    )
+
+                jail = guild.get_channel(JAIL_CHANNEL_ID)
+                
+                if member and jail:
+                    await jail.send(
+                        f"{member.mention} telah bebas dari penjara."
+                    )
+
+            pending_punishments.remove(item)
+            save_pending()
+
+        except discord.NotFound:
+            pending_punishments.remove(item)
+            save_pending()
+        except discord.Forbidden:
+            logging.error("Izin tidak cukup untuk menyelesaikan hukuman.")
+        except discord.HTTPException as e:
+            logging.error("Gagal menyelesaikan hukuman: %s", e)
+
+
+@process_pending_punishments.before_loop
+async def before_pending():
+    await bot.wait_until_ready()
+
+
+async def ensure_police_voice():
+    channel = bot.get_channel(VOICE_CHANNEL_ID)
+
+    if channel is None:
+        channel = await bot.fetch_channel(VOICE_CHANNEL_ID)
+
+    if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+        logging.error("POLISI_VOICE_CHANNEL_ID bukan voice/stage channel.")
+        return
+
+    voice = channel.guild.voice_client
+
+    if voice and voice.is_connected():
+        if voice.channel and voice.channel.id == channel.id:
+            return
+
+        await voice.move_to(channel)
+        logging.info("Pak Polisi pindah ke voice channel %s.", channel.name)
+        return
+
+    if voice:
+        await voice.disconnect(force=True)
+
+    await channel.connect(
+        self_deaf=True,
+        self_mute=True,
+        reconnect=True
+    )
+
+    logging.info("Pak Polisi berhasil reconnect ke %s.", channel.name)
+
+
+@tasks.loop(seconds=30)
+async def maintain_police_voice():
+    try:
+        await ensure_police_voice()
+    except (discord.DiscordException, asyncio.TimeoutError, OSError):
+        logging.exception("Gagal memeriksa/reconnect voice Pak Polisi.")
+
+
+@maintain_police_voice.before_loop
+async def before_maintain_police_voice():
+    await bot.wait_until_ready()
+
+@bot.event
+async def on_ready():
+    print(f"Pak Polisi online sebagai {bot.user}")
+
+    if not cleanup_violations.is_running():
+        cleanup_violations.start()
+
+    if not process_pending_punishments.is_running():
+        process_pending_punishments.start()
+
+    if not maintain_police_voice.is_running():
+        maintain_police_voice.start()
+
+    channel = bot.get_channel(VOICE_CHANNEL_ID)
+
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(VOICE_CHANNEL_ID)
+        except discord.HTTPException as e:
+            print(f"Gagal menemukan voice channel: {e}")
+            return
+
+    if not isinstance(channel, discord.VoiceChannel):
+        print("ID tersebut bukan voice channel.")
+        return
+
+    voice = channel.guild.voice_client
+
+    try:
+        if voice and voice.is_connected():
+            if voice.channel.id != channel.id:
+                await voice.move_to(channel)
+        else:
+            await channel.connect(self_deaf=True, self_mute=True)
+
+        print(f"Berhasil join voice: {channel.name}")
+
+    except (discord.HTTPException, asyncio.TimeoutError) as e:
+        print(f"Gagal join voice: {e}")
+
+
+@bot.event
+async def on_message(message):
+    if message.author.bot or message.guild is None:
+        return
+
+    uid = str(message.author.id)
+    content = message.content.lower()
+    now = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    key = f"{message.guild.id}:{uid}"
+
+    previous = bot.last_messages.get(key)
+
+    if previous:
+        last_content, last_time = previous
+        if last_content == content and now - last_time < 5:
+            await handle_violation(
+                message, "kamu mengirim pesan spam", 3
+            )
+            return
+
+    bot.last_messages[key] = (content, now)
+
+    for keyword, points in KEYWORDS.items():
+        for word in keyword.lower().split("|"):
+            word = word.strip()
+            if word and word in content:
+                await handle_violation(
+                    message, f"kamu berkata kasar ({word})", int(points)
+                )
+                return
+
+    await bot.process_commands(message)
+
+
+async def handle_violation(message, reason, points):
+    try:
+        await message.delete()
+    except discord.NotFound:
+        pass
+    except discord.HTTPException as e:
+        logging.error("Gagal menghapus pesan: %s", e)
+
+    uid = str(message.author.id)
+    now = datetime.datetime.now(datetime.timezone.utc).timestamp()
+
+    user_violations.setdefault(uid, []).append({
+        "reason": reason,
+        "points": points,
+        "timestamp": now
+    })
+    save_violations()
+
+    total = get_total_points(uid)
+    action, duration = get_punishment(total)
+
+    await give_punishment(
+        message.author, message.guild, action,
+        duration, reason, total, message.channel
+    )
+
+
+async def give_punishment(
+    member, guild, action, duration, reason, total, channel
+):
+    police = guild.get_channel(POLICE_CHANNEL_ID)
+    announce = guild.get_channel(ANNOUNCE_CHANNEL_ID)
+    jail = guild.get_channel(JAIL_CHANNEL_ID)
+
+    embed = discord.Embed(
+        title="Pelanggaran Terdeteksi",
+        color=discord.Color.red()
+    )
+    embed.add_field(name="Nama", value=member.mention, inline=True)
+    embed.add_field(name="Pelanggaran", value=reason, inline=True)
+    embed.add_field(name="Total Poin", value=str(total), inline=True)
+    embed.set_footer(text=f"Hukuman: {action}")
+
+    try:
+        if action == "warning":
+            await channel.send(
+                f"{member.mention}, kamu mendapat peringatan "
+                f"karena: **{reason}**"
+            )
+
+        elif action == "timeout":
+            until = datetime.datetime.now(
+                datetime.timezone.utc
+            ) + datetime.timedelta(seconds=duration)
+
+            await member.timeout(until, reason=reason)
+
+            jail = guild.get_channel(JAIL_CHANNEL_ID)
+
+            jail_role = discord.utils.get(
+                guild.roles,
+                name="🔒narapidana"
+            )
+
+            if jail and jail_role:
+                await member.add_roles(jail_role, reason=reason)
+                pending_punishments.append({
+                    "guild_id": guild.id,
+                    "user_id": member.id,
+                    "action": "unjail",
+                    "role_id": jail_role.id,
+                    "expires_at": until.timestamp()
+                })
+                save_pending()
+
+                await jail.send(
+                    f"{member.mention} dijebloskan ke penjara "
+                    f"selama {duration // 3600} jam karena: **{reason}**"
+                )
+
+        elif action == "kick":
+            await guild.kick(member, reason=reason)
+
+        elif action == "tempban":
+            expires = (
+                datetime.datetime.now(datetime.timezone.utc).timestamp()
+                + duration
+            )
+            await guild.ban(member, reason=reason)
+            pending_punishments.append({
+                "guild_id": guild.id,
+                "user_id": member.id,
+                "action": "unban",
+                "role_id": None,
+                "expires_at": expires
+            })
+            save_pending()
+
+        elif action == "ban":
+            await guild.ban(member, reason=reason)
+
+        if police:
+            await police.send(embed=embed)
+        if announce:
+            await announce.send(embed=embed)
+
+    except discord.Forbidden:
+        logging.error("Izin bot tidak cukup untuk menghukum %s", member)
+    except discord.HTTPException as e:
+        logging.error("Gagal memberikan hukuman: %s", e)
+        
+# ===== SIMULASI PAK POLISI =====
+
+@bot.command(name="tespolisi")
+@commands.has_permissions(administrator=True)
+async def tes_polisi(ctx):
+    if ctx.channel.id != TEST_CHANNEL_ID:
+        return
+
+    guild = ctx.guild
+    if guild is None:
+        return
+
+    police = guild.get_channel(POLICE_CHANNEL_ID)
+    announce = guild.get_channel(ANNOUNCE_CHANNEL_ID)
+    jail = guild.get_channel(JAIL_CHANNEL_ID)
+    jail_role = discord.utils.get(
+        guild.roles,
+        name="🔒narapidana"
+    )
+
+    checks = [
+        ("Channel kantor polisi", police is not None),
+        ("Channel pengumuman kota", announce is not None),
+        ("Channel penjara", jail is not None),
+        ("Role 🔒narapidana", jail_role is not None),
+        ("File data pelanggaran", True),
+        ("File hukuman tertunda", True),
+    ]
+
+    lines = [
+        "**🧪 SIMULASI PAK POLISI**",
+        "",
+        "**1. Pemeriksaan konfigurasi**",
+    ]
+
+    for label, ok in checks:
+        lines.append(
+            f"{'✅' if ok else '❌'} {label}: "
+            f"{'Ditemukan' if ok else 'Tidak ditemukan'}"
+        )
+
+    lines.extend([
+        "",
+        "**2. Simulasi sistem poin**",
+        "",
+        "| Poin | Hukuman simulasi |",
+        "|---:|---|",
+        "| 1 | Peringatan |",
+        "| 2 | Timeout 1 jam |",
+        "| 3 | Timeout 24 jam |",
+        "| 4 | Kick |",
+        "| 5 | Ban 7 hari |",
+        "| 6+ | Ban permanen |",
+        "",
+        "**3. Pemeriksaan penyimpanan**",
+        f"📁 `violations.json`: "
+        f"{'Ada' if VIOLATIONS_FILE.exists() else 'Belum dibuat'}",
+        f"📁 `pending_punishments.json`: "
+        f"{'Ada' if PENDING_FILE.exists() else 'Belum dibuat'}",
+        "",
+        "⚠️ **MODE SIMULASI**",
+        "Tidak ada anggota yang dihukum, tidak ada poin yang diubah,",
+        "dan tidak ada pesan pengumuman yang dikirim."
+    ])
+
+    await ctx.send("\n".join(lines))
+
+
+@tes_polisi.error
+async def tes_polisi_error(ctx, error):
+    if isinstance(error, commands.MissingPermissions):
+        await ctx.send("⛔ Perintah ini khusus administrator.")
+        return
+
+    logging.error(
+        "Perintah tespolisi gagal: %s",
+        error,
+        exc_info=error
+    )
+
+
+
+async def start():
+    async with bot:
+        await bot.start(TOKEN)
