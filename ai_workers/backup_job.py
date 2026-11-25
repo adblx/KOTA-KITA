@@ -108,12 +108,12 @@ def _create_backup() -> dict:
                     included_state.append(state_file.name)
 
             for report in report_files:
-                if is_sensitive_file(report.relative_to(reports_dir)):
+                relative_report = report.relative_to(reports_dir)
+                if is_sensitive_file(relative_report):
                     continue
-                bundle.write(
-                    report,
-                    "reports/" + str(report.relative_to(reports_dir)),
-                )
+                archive_name = "reports/" + str(relative_report)
+                _validate_archive_path(archive_name)
+                bundle.write(report, archive_name)
                 included_reports += 1
 
             manifest = {
@@ -127,7 +127,10 @@ def _create_backup() -> dict:
                 "manifest.json",
                 json.dumps(manifest, ensure_ascii=False, indent=2),
             )
-            if sum(info.file_size for info in bundle.infolist()) > _MAX_UNCOMPRESSED_BYTES:
+            entries = bundle.infolist()
+            if len(entries) > _MAX_ARCHIVE_FILES:
+                raise ValueError("Backup contains more files than restore allows.")
+            if sum(info.file_size for info in entries) > _MAX_UNCOMPRESSED_BYTES:
                 raise ValueError("Backup exceeds the maximum restorable size.")
 
         encrypted = Path(
