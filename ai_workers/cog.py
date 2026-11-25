@@ -547,7 +547,9 @@ class AIWorkerCog(commands.Cog):
                 )
 
         return {
-            "allowed_action": "Satu publikasi pesan teks setelah approval Owner",
+            "allowed_action": "Satu publikasi pesan teks atau Discord Poll native setelah approval Owner",
+            "native_poll_supported": True,
+            "native_poll_permission_verified_by_manager": False,
             "publish_channel_configured": bool(publish_channel_id),
             "publish_channel_id": str(publish_channel_id) if publish_channel_id else None,
             "publish_channel_name": channel_name,
@@ -557,7 +559,8 @@ class AIWorkerCog(commands.Cog):
             "marketing_bot_effective_permissions_verified_by_manager": False,
             "marketing_bot_permission_check_instruction": (
                 "Run market destination using the Marketing bot to verify its own "
-                "View Channel and Send Messages permissions in the configured channel."
+                "View Channel and Send Messages permissions; for NATIVE_POLL, "
+                "also verify Send Polls in the configured channel."
             ),
             "reaction_tracking_supported": False,
             "reaction_survey_supported": False,
@@ -1395,9 +1398,9 @@ ATURAN KEPUTUSAN:
     dan cukup berbeda dari tindakan terdahulu. Jangan mengisi proposal kosong
     sambil menetapkan LOW/MEDIUM/HIGH.
 18. Manager tidak dapat memverifikasi izin efektif Bot Marketing karena botnya
-    terpisah. Proposal wajib mencantumkan prasyarat bahwa market destination
-    harus menunjukkan View Channel dan Send Messages = YA. Marketing akan
-    memeriksa ulang izin itu sebelum mengirim pesan.
+    terpisah. Untuk pesan teks, market destination harus menunjukkan View Channel
+    dan Send Messages = YA. Untuk NATIVE_POLL, Marketing juga wajib memverifikasi
+    Send Polls = YA sebelum mengirim; jika tidak, publikasi dibatalkan.
 19. Jangan menyatakan tindakan sudah disetujui atau sudah dilaksanakan.
 
 Jika membuat proposal, jelaskan tujuan, bukti, konsep konten satu pesan,
@@ -1471,6 +1474,7 @@ Balas hanya JSON valid:
                 "risks",
                 "proposal_title",
                 "proposal_description",
+                "deliverable_type",
                 "owner_decision_needed",
             )
 
@@ -1563,6 +1567,7 @@ Balas hanya JSON valid:
                         "assessment",
                         "marketing_evaluation",
                         "reason",
+                        "deliverable_type",
                         "owner_decision_needed",
                     )
                     if (
