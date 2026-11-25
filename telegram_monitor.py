@@ -151,7 +151,8 @@ class MonitorStore:
                 conn.execute("""
                     INSERT INTO status_events(check_name, old_status, new_status, occurred_at)
                     VALUES (?, ?, ?, ?)
-                """, (name, old_status, status, now))                conn.execute("""
+                """, (name, old_status, status, now))
+                conn.execute("""
                     DELETE FROM status_events
                     WHERE id NOT IN (
                         SELECT id FROM status_events ORDER BY id DESC LIMIT 1000
