@@ -1,4 +1,8 @@
 from pathlib import Path
+import io
+import json
+import sqlite3
+import zipfile
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -26,6 +30,52 @@ class BackupSecurityTests(unittest.TestCase):
             self.assertTrue(encrypted.is_file())
             self.assertTrue(encrypted.name.endswith(".sqlite3.enc"))
             self.assertFalse(source.exists())
+
+    def test_full_backup_contains_both_databases_and_police_state_encrypted(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "data").mkdir()
+            (root / "reports").mkdir()
+            (root / "violations.json").write_text('{"123": []}', encoding="utf-8")
+            (root / "pending_punishments.json").write_text("[]", encoding="utf-8")
+            for name in ("ai_workers.sqlite3", "camat_exp.sqlite3"):
+                db = sqlite3.connect(root / "data" / name)
+                db.execute("CREATE TABLE sample (value TEXT)")
+                db.execute("INSERT INTO sample VALUES ('preserved')")
+                db.commit()
+                db.close()
+            (root / "reports" / "daily.txt").write_text("report", encoding="utf-8")
+
+            key = Fernet.generate_key().decode()
+            with patch.multiple(
+                backup_job.config,
+                PROJECT_ROOT=root,
+                DB_PATH="data/ai_workers.sqlite3",
+                CAMAT_EXP_DB_PATH="data/camat_exp.sqlite3",
+                BACKUP_DIR="backups",
+                REPORTS_DIR="reports",
+                BACKUP_ENCRYPTION_KEY=key,
+                DRIVE_ENABLED=False,
+            ):
+                result = backup_job._run_backup()
+
+            self.assertEqual(result["database_count"], 2)
+            encrypted_path = root / "backups" / result["backup_file"]
+            self.assertTrue(encrypted_path.is_file())
+            payload = Fernet(key.encode()).decrypt(encrypted_path.read_bytes())
+            with zipfile.ZipFile(io.BytesIO(payload)) as bundle:
+                names = set(bundle.namelist())
+                self.assertIn("databases/ai_workers.sqlite3", names)
+                self.assertIn("databases/camat_exp.sqlite3", names)
+                self.assertIn("state/violations.json", names)
+                self.assertIn("state/pending_punishments.json", names)
+                self.assertIn("reports/daily.txt", names)
+                manifest = json.loads(bundle.read("manifest.json"))
+                self.assertEqual(set(manifest["databases"]), {"ai_workers", "camat_exp"})
+            self.assertEqual(
+                sorted(p.suffix for p in (root / "backups").iterdir()),
+                [".enc"],
+            )
 
     def test_backup_job_fails_before_snapshot_when_key_missing(self):
         with patch.object(backup_job.config, "BACKUP_ENCRYPTION_KEY", ""):
