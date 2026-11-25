@@ -156,20 +156,28 @@ async def process_pending_punishments():
 
             elif item["action"] == "unjail":
                 member = guild.get_member(item["user_id"])
-                role = guild.get_role(item["role_id"])
+                if member is None:
+                    try:
+                        member = await guild.fetch_member(item["user_id"])
+                    except discord.NotFound:
+                        member = None
 
+                role = guild.get_role(item["role_id"])
                 if member and role:
                     await member.remove_roles(
                         role,
                         reason="Masa hukuman penjara berakhir"
                     )
 
+                # Persist completion before the non-critical announcement.
+                pending_punishments.remove(item)
+                save_pending()
                 jail = guild.get_channel(JAIL_CHANNEL_ID)
-                
                 if member and jail:
                     await jail.send(
                         f"{member.mention} telah bebas dari penjara."
                     )
+                continue
 
             pending_punishments.remove(item)
             save_pending()
