@@ -67,6 +67,47 @@ class HealthchecksApiMatchingTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Pak Camat", matched)
 
 
+class MissingHealthchecksTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_check_is_recorded_as_unknown_and_alerted_once(self):
+        with TemporaryDirectory() as temp:
+            settings = {
+                "db_path": Path(temp) / "monitor.sqlite3",
+                "api_key": "read-only-key",
+                "checks": {"Pak Polisi": "Polisi Check"},
+            }
+            monitor = TelegramMonitor(settings)
+            monitor.api_json = AsyncMock(return_value={"checks": []})
+            monitor.send_alert = AsyncMock()
+
+            await monitor.monitor_once()
+            await monitor.monitor_once()
+
+            status = monitor.store.get_status("Pak Polisi")
+            self.assertEqual(status["status"], "unknown")
+            self.assertEqual(monitor.send_alert.await_count, 1)
+            self.assertIn("CHECK TIDAK TERSEDIA", monitor.send_alert.await_args.args[0])
+
+    async def test_up_after_unknown_notifies_check_recovery(self):
+        with TemporaryDirectory() as temp:
+            settings = {
+                "db_path": Path(temp) / "monitor.sqlite3",
+                "api_key": "read-only-key",
+                "checks": {"Pak Polisi": "Polisi Check"},
+            }
+            monitor = TelegramMonitor(settings)
+            monitor.api_json = AsyncMock(return_value={
+                "checks": [{"name": "Polisi Check", "status": "up"}]
+            })
+            monitor.send_alert = AsyncMock()
+            await asyncio.to_thread(monitor.store.update_status, "Pak Polisi", "unknown", None)
+
+            await monitor.monitor_once()
+
+            self.assertEqual(monitor.store.get_status("Pak Polisi")["status"], "up")
+            self.assertEqual(monitor.send_alert.await_count, 1)
+            self.assertIn("CHECK KEMBALI TERDETEKSI", monitor.send_alert.await_args.args[0])
+
+
 class HealthcheckHeartbeatTests(unittest.TestCase):
     def test_ping_url_uses_the_named_bot_setting(self):
         with patch.dict(os.environ, {"HEALTHCHECKS_PING_POLISI_URL": "https://hc-ping.com/test"}):
