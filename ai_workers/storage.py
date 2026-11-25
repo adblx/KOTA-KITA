@@ -89,7 +89,8 @@ def encrypt_file(path: str, key: str) -> str:
 
 
 def is_sensitive_file(path: Path) -> bool:
-    """Conservatively exclude common credential, key, and hidden files."""
+    """Conservatively exclude credential, key, and hidden path components."""
+    parts = tuple(part.casefold() for part in path.parts)
     name = path.name.casefold()
     suffix = path.suffix.casefold()
     sensitive_names = {
@@ -103,18 +104,18 @@ def is_sensitive_file(path: Path) -> bool:
         ".key", ".pem", ".p12", ".pfx", ".ppk", ".jks",
         ".keystore", ".der", ".crt", ".cer",
     }
+    markers = (
+        "secret", "credential", "private_key", "private-key",
+        "api_key", "apikey", "access-token", "access_token",
+        "refresh-token", "refresh_token", "service-account",
+        "service_account", "oauth", "bot-token", "bot_token",
+        "discord-token", "discord_token", "telegram-token",
+        "telegram_token", "token",
+    )
     return (
-        name.startswith(".")
-        or name in sensitive_names
-        or any(part in name for part in (
-            "secret", "credential", "private_key", "private-key",
-            "api_key", "apikey", "access-token", "access_token",
-            "refresh-token", "refresh_token", "service-account",
-            "service_account", "oauth", "bot-token", "bot_token",
-            "discord-token", "discord_token", "telegram-token",
-            "telegram_token",
-        ))
-        or "token" in name
+        any(part.startswith(".") for part in parts)
+        or any(part in sensitive_names for part in parts)
+        or any(marker in part for part in parts for marker in markers)
         or name.startswith("id_rsa")
         or name.startswith("id_ed25519")
         or suffix in sensitive_suffixes
@@ -130,7 +131,10 @@ def make_report_archive(
         path for path in root.rglob("*")
         if path.is_file() and not path.is_symlink()
     ]
-    files = [path for path in files if not is_sensitive_file(path)]
+    files = [
+        path for path in files
+        if not is_sensitive_file(path.relative_to(root))
+    ]
     if not files:
         return None
 
