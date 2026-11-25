@@ -25,9 +25,12 @@ async def run():
             clients[label] = client
             modules[label] = module
 
-        await modules["Pak Camat"].bot.setup_hook()
-        await clients["AI Manager"].setup_hook()
-        await clients["AI Marketing"].setup_hook()
+        # Production starts all four clients concurrently; exercise shared DB setup that way.
+        await asyncio.gather(
+            modules["Pak Camat"].bot.setup_hook(),
+            clients["AI Manager"].setup_hook(),
+            clients["AI Marketing"].setup_hook(),
+        )
 
         await clients["AI Manager"].remove_cog("AIWorkerCog")
         await clients["AI Marketing"].remove_cog("MarketingCog")
@@ -98,6 +101,31 @@ asyncio.run(run())
             msg=f"Startup smoke test failed.\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}",
         )
 
+
+    def test_main_import_does_not_require_optional_backup_or_healthchecks(self):
+        script = r"""
+import sys
+sys.modules["ai_workers.backup_job"] = None
+sys.modules["ai_workers.healthchecks"] = None
+import main
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            env = os.environ.copy()
+            env["PYTHONPATH"] = str(ROOT)
+            result = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+
+        self.assertEqual(
+            result.returncode,
+            0,
+            msg=f"Optional imports blocked startup.\\nSTDOUT:\\n{result.stdout}\\nSTDERR:\\n{result.stderr}",
+        )
 
 if __name__ == "__main__":
     unittest.main()
