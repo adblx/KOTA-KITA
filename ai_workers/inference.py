@@ -158,12 +158,22 @@ class InferenceClient:
         )))
         providers = [self.primary, *self._provider_configs()]
         failures = []
+        attempted = 0
         self.last_provider = None
         self.last_failures = []
 
-        for index, provider in enumerate(providers):
-            if index:
+        for provider in providers:
+            missing = [key for key in ("base_url", "api_key", "model") if not provider[key]]
+            if missing:
+                failures.append({
+                    "provider": provider["name"],
+                    "reason": "Konfigurasi belum lengkap: " + ", ".join(missing),
+                    "remedy": "Isi BASE_URL, API_KEY, dan MODEL provider ini di .env.",
+                })
+                continue
+            if attempted:
                 await asyncio.sleep(FALLBACK_DELAY_SECONDS)
+            attempted += 1
             try:
                 result = await self._request(
                     provider, system, user, token_limit, json_mode
