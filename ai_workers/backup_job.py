@@ -1,29 +1,105 @@
-"""Backup orchestration. Call from an owner-only command or scheduler."""
+"""Encrypted full-system backup for persistent KOTA KITA data."""
 import asyncio
+import json
+import os
+import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
+
 from . import config
-from .storage import snapshot_sqlite, encrypt_file, make_report_archive, prune_old_files
+from .storage import snapshot_sqlite, encrypt_file, prune_old_files
 from .drive_backup import upload_file
+
+
+def _project_path(value: str) -> Path:
+    path = Path(value)
+    return path if path.is_absolute() else config.PROJECT_ROOT / path
+
 
 def _run_backup() -> dict:
     if not config.BACKUP_ENCRYPTION_KEY:
         raise RuntimeError("Backup encryption key is required; no backup was created.")
-    Path(config.BACKUP_DIR).mkdir(parents=True, exist_ok=True)
-    db_snapshot = snapshot_sqlite(config.DB_PATH, config.BACKUP_DIR)
-    db_snapshot = encrypt_file(db_snapshot, config.BACKUP_ENCRYPTION_KEY)
-    uploaded = []
-    if config.DRIVE_ENABLED:
-        uploaded.append(upload_file(db_snapshot))
-    report_archive = make_report_archive(config.REPORTS_DIR, config.BACKUP_DIR)
-    if report_archive:
-        # Reports may include private content; encrypt if a key is configured.
-        report_archive = encrypt_file(report_archive, config.BACKUP_ENCRYPTION_KEY)
+
+    backup_dir = _project_path(config.BACKUP_DIR)
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    archive = backup_dir / ("kota-kita-full-" + stamp + ".zip")
+    snapshots = []
+
+    databases = (
+        ("ai_workers", _project_path(config.DB_PATH)),
+        ("camat_exp", _project_path(config.CAMAT_EXP_DB_PATH)),
+    )
+    state_files = (
+        _project_path("violations.json"),
+        _project_path("pending_punishments.json"),
+    )
+
+    try:
+        for label, db_path in databases:
+            snapshot = Path(snapshot_sqlite(str(db_path), str(backup_dir), label))
+            snapshots.append((label, snapshot))
+
+        with zipfile.ZipFile(
+            archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=3
+        ) as bundle:
+            for label, snapshot in snapshots:
+                bundle.write(snapshot, "databases/" + label + ".sqlite3")
+
+            included_state = []
+            for state_file in state_files:
+                if state_file.is_file():
+                    bundle.write(state_file, "state/" + state_file.name)
+                    included_state.append(state_file.name)
+
+            reports_dir = _project_path(config.REPORTS_DIR)
+            if reports_dir.is_dir():
+                for report in reports_dir.rglob("*"):
+                    if not report.is_file():
+                        continue
+                    if report.name.lower() in {
+                        ".env", "token", "secrets.json", "credentials.json"
+                    } or report.suffix.lower() in {".key", ".pem"}:
+                        continue
+                    bundle.write(
+                        report,
+                        "reports/" + str(report.relative_to(reports_dir)),
+                    )
+
+            manifest = {
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "databases": [label for label, _ in snapshots],
+                "state_files": included_state,
+                "reports_included": reports_dir.is_dir(),
+                "format_version": 1,
+            }
+            bundle.writestr(
+                "manifest.json",
+                json.dumps(manifest, ensure_ascii=False, indent=2),
+            )
+
+        os.chmod(archive, 0o600)
+        encrypted = Path(encrypt_file(str(archive), config.BACKUP_ENCRYPTION_KEY))
+        os.chmod(encrypted, 0o600)
+
+        uploaded = []
         if config.DRIVE_ENABLED:
-            uploaded.append(upload_file(report_archive))
-    prune_old_files(config.BACKUP_DIR, keep=3)
-    return {"ok": True, "database_backup": Path(db_snapshot).name,
-            "report_archive": Path(report_archive).name if report_archive else None,
-            "drive_enabled": config.DRIVE_ENABLED, "uploaded_count": len(uploaded)}
+            uploaded.append(upload_file(str(encrypted)))
+
+        prune_old_files(str(backup_dir), keep=3)
+        return {
+            "ok": True,
+            "backup_file": encrypted.name,
+            "database_count": len(snapshots),
+            "state_file_count": len(manifest["state_files"]),
+            "drive_enabled": config.DRIVE_ENABLED,
+            "uploaded_count": len(uploaded),
+        }
+    finally:
+        for _, snapshot in snapshots:
+            snapshot.unlink(missing_ok=True)
+        archive.unlink(missing_ok=True)
+
 
 async def create_and_upload_backup() -> dict:
     """Run blocking SQLite/HTTP work off the Discord event loop."""
