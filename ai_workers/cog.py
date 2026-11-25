@@ -1165,7 +1165,7 @@ class AIWorkerCog(commands.Cog):
                     "Pemrosesan otomatis laporan Marketing gagal: guild=%s report=%s",
                     guild_id, report_id,
                 )
-                failure = f"{type(exc).__name__}: {exc}"
+                failure = type(exc).__name__
                 self.db.finish_manager_report(
                     guild_id, report_id, success=False,
                     error=failure,
