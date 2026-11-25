@@ -7,9 +7,9 @@ from ai_workers.inference import InferenceClient
 
 
 SUCCESS_BODY = json.dumps({
-    "choices": [{
-        "finish_reason": "stop",
-        "message": {"content": "{\"ok\": true}"},
+    "candidates": [{
+        "finishReason": "STOP",
+        "content": {"parts": [{"text": "{\"ok\": true}"}]},
     }]
 })
 
@@ -103,7 +103,7 @@ class InferenceClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(transport.max_active_requests, 1)
         self.assertEqual(len(transport.payloads), 4)
         self.assertTrue(all(
-            payload["response_format"] == {"type": "json_object"}
+            payload["generationConfig"]["responseMimeType"] == "application/json"
             for payload in transport.payloads
         ))
 
@@ -147,7 +147,10 @@ class InferenceClientTests(unittest.IsolatedAsyncioTestCase):
             result = await client.chat("system", "user", json_mode=False)
 
         self.assertEqual(result, '{"ok": true}')
-        self.assertNotIn("response_format", transport.payloads[0])
+        self.assertNotIn(
+            "responseMimeType",
+            transport.payloads[0]["generationConfig"],
+        )
 
 
 if __name__ == "__main__":
