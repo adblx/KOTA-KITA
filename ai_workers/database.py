@@ -31,12 +31,14 @@ class Database:
     def connect(self) -> sqlite3.Connection:
         con = sqlite3.connect(self.path, timeout=15)
         con.row_factory = sqlite3.Row
+        con.execute("PRAGMA busy_timeout = 15000")
         con.execute("PRAGMA foreign_keys = ON")
-        con.execute("PRAGMA journal_mode = WAL")
         return con
 
     def _init_schema(self) -> None:
         with self.connect() as con:
+            con.execute("PRAGMA journal_mode = WAL")
+            con.execute("PRAGMA synchronous = NORMAL")
             con.executescript("""
             CREATE TABLE IF NOT EXISTS tasks (
                 task_id TEXT PRIMARY KEY,
