@@ -311,6 +311,37 @@ class BackupSecurityTests(unittest.TestCase):
                 str(newest), key, str(root / "verified-drive-failure.zip")
             )
 
+    def test_restore_keeps_compatibility_with_legacy_fernet_backups(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            key = Fernet.generate_key().decode()
+            archive = io.BytesIO()
+            manifest = {
+                "format_version": 1,
+                "databases": ["ai_workers", "camat_exp", "polisi"],
+                "state_files": [],
+                "reports_included": False,
+            }
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("manifest.json", json.dumps(manifest))
+                for label in ("ai_workers", "camat_exp", "polisi"):
+                    database = root / f"{label}.sqlite3"
+                    with sqlite3.connect(database) as conn:
+                        conn.execute("CREATE TABLE sample (value TEXT)")
+                        conn.execute("INSERT INTO sample VALUES ('legacy')")
+                    bundle.write(database, f"databases/{label}.sqlite3")
+            encrypted = root / "legacy.zip.enc"
+            encrypted.write_bytes(Fernet(key.encode()).encrypt(archive.getvalue()))
+            result = backup_job.restore_backup(
+                str(encrypted), str(root / "restored"), key
+            )
+            self.assertTrue(result["ok"])
+            with sqlite3.connect(root / "restored" / "databases" / "ai_workers.sqlite3") as conn:
+                self.assertEqual(
+                    conn.execute("SELECT value FROM sample").fetchone()[0],
+                    "legacy",
+                )
+
     def test_restore_rejects_path_traversal_without_writing_outside_staging(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
