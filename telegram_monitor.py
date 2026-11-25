@@ -20,7 +20,11 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 OWNER_ID_RAW = os.getenv("TELEGRAM_OWNER_ID", "").strip()
 CHAT_ID_RAW = os.getenv("TELEGRAM_MONITOR_CHAT_ID", "").strip()
 HEALTHCHECKS_API_KEY = os.getenv("HEALTHCHECKS_API_KEY", "").strip()
-POLL_SECONDS = max(30, min(300, int(os.getenv("TELEGRAM_MONITOR_POLL_SECONDS", "60"))))
+try:
+    POLL_SECONDS = int(os.getenv("TELEGRAM_MONITOR_POLL_SECONDS", "60"))
+except ValueError:
+    POLL_SECONDS = 60
+POLL_SECONDS = max(30, min(300, POLL_SECONDS))
 DB_PATH = Path(os.getenv("TELEGRAM_MONITOR_DB_PATH", "data/telegram_monitor.sqlite3"))
 if not DB_PATH.is_absolute():
     DB_PATH = ROOT / DB_PATH
