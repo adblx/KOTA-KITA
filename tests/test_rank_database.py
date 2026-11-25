@@ -31,6 +31,22 @@ class RankDatabaseTests(unittest.TestCase):
                     ))
                 self.assertEqual(rank.get_member_points(1, 2), (80, 0))
 
+    def test_ktp_uses_the_same_wal_database_connection(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "exp.sqlite3"
+            with patch.object(rank, "EXP_DB", path):
+                from ai_workers import camat_ktp
+                camat_ktp.init_ktp_database()
+                camat_ktp.save_ktp_profile(
+                    1, 2, "Warga", "Deskripsi", [], []
+                )
+                profile = camat_ktp.get_ktp_profile(1, 2)
+                with rank.get_exp_connection() as conn:
+                    mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+                self.assertEqual(mode.lower(), "wal")
+                self.assertEqual(profile["description"], "Deskripsi")
+                self.assertEqual(profile["family"], [])
+
     def test_unknown_track_and_negative_amount_are_rejected(self):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "exp.sqlite3"
