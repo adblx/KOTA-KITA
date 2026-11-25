@@ -38,27 +38,33 @@ def snapshot_sqlite(db_path: str, output_dir: str, label: str = "ai-worker") -> 
         raise RuntimeError(f"Database path must not be a symlink: {src_path}")
     if not src_path.is_file():
         raise FileNotFoundError(f"Database not found: {src_path}")
+
     out_dir = Path(output_dir)
     dest = _temporary_path(out_dir, f"{_safe_label(label)}-", ".sqlite3")
-    source = sqlite3.connect(
-        src_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10
-    )
-    target = sqlite3.connect(dest)
+    source = target = None
     try:
+        source = sqlite3.connect(
+            src_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10
+        )
+        target = sqlite3.connect(dest)
         source.backup(target)
         result = target.execute("PRAGMA integrity_check").fetchone()
         if not result or result[0] != "ok":
             raise RuntimeError("SQLite integrity check failed")
-    except Exception:
         target.close()
+        target = None
         source.close()
+        source = None
+        os.chmod(dest, 0o600)
+        return str(dest)
+    except Exception:
         dest.unlink(missing_ok=True)
         raise
-    else:
-        target.close()
-        source.close()
-    os.chmod(dest, 0o600)
-    return str(dest)
+    finally:
+        if target is not None:
+            target.close()
+        if source is not None:
+            source.close()
 
 
 def encrypt_file(path: str, key: str) -> str:
@@ -118,7 +124,7 @@ def encrypt_file_streaming(path: str, key: str) -> str:
     )
     temporary = Path(temporary_name)
     try:
-        with src.open("rb") as source, os.fdopen(fd, "wb") as output:
+        with os.fdopen(fd, "wb") as output, src.open("rb") as source:
             output.write(_STREAM_MAGIC + nonce)
             while chunk := source.read(_STREAM_CHUNK_SIZE):
                 output.write(encryptor.update(chunk))
