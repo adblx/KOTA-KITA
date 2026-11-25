@@ -13,7 +13,8 @@ __pycache__/
 .vscode/
 
 # Runtime state and database sidecars
-data/
+data/*
+!data/
 !data/.gitkeep
 *.sqlite3-wal
 *.sqlite3-shm
