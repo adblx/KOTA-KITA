@@ -26,6 +26,9 @@ class PolisiStorageTests(unittest.TestCase):
 
             loaded = polisi_storage.load_state(db, violations_file, pending_file)
             self.assertEqual(loaded, (legacy_violations, legacy_pending))
+            import os
+            if os.name == "posix":
+                self.assertEqual(db.stat().st_mode & 0o777, 0o600)
 
             polisi_storage.save_violations(db, {})
             polisi_storage.save_pending(db, [])
