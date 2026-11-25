@@ -75,7 +75,7 @@ def _create_backup() -> dict:
         reports_dir = _project_path(config.REPORTS_DIR)
         included_state: list[str] = []
         report_files = []
-        if reports_dir.is_dir():
+        if reports_dir.is_dir() and not reports_dir.is_symlink():
             report_files = [
                 path for path in reports_dir.rglob("*")
                 if path.is_file() and not path.is_symlink()
