@@ -96,7 +96,7 @@ def _create_backup() -> dict:
                     included_state.append(state_file.name)
 
             for report in report_files:
-                if is_sensitive_file(report):
+                if is_sensitive_file(report.relative_to(reports_dir)):
                     continue
                 bundle.write(
                     report,
@@ -236,7 +236,7 @@ def restore_backup(
                         raise ValueError("Unexpected state file in backup.")
                     actual_state.add(parts[1])
                 elif parts[0] == "reports" and len(parts) > 1:
-                    if is_sensitive_file(Path(parts[-1])):
+                    if is_sensitive_file(Path(*parts[1:])):
                         raise ValueError("Sensitive file found in backup reports.")
                     actual_reports += 1
                 else:
