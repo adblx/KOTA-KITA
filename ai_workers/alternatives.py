@@ -296,10 +296,9 @@ class AlternativeService:
         # Catat respons secara terbatas untuk diagnosis.
         # Jangan mencatat API key atau header autentikasi.
         logging.info(
-            "Respons alternatif AI: method=%s, length=%d, preview=%r",
+            "Respons alternatif AI diterima: method=%s, length=%d",
             method,
             len(raw),
-            raw[:500],
         )
 
         if not raw:
@@ -345,9 +344,8 @@ class AlternativeService:
 
             if not match:
                 logging.error(
-                    "Respons AI tidak mengandung objek JSON. "
-                    "Preview=%r",
-                    raw[:1000],
+                    "Respons AI tidak mengandung objek JSON (length=%d).",
+                    len(raw),
                 )
                 raise ValueError(
                     "Model tidak mengembalikan JSON valid"
@@ -365,9 +363,9 @@ class AlternativeService:
 
             except json.JSONDecodeError as exc:
                 logging.error(
-                    "JSON hasil ekstraksi tidak valid: %s; preview=%r",
+                    "JSON hasil ekstraksi tidak valid: %s (response length=%d).",
                     exc,
-                    raw[:1000],
+                    len(raw),
                 )
                 raise ValueError(
                     "JSON respons AI tidak dapat diproses"
