@@ -117,6 +117,8 @@ def _create_backup() -> dict:
                 "manifest.json",
                 json.dumps(manifest, ensure_ascii=False, indent=2),
             )
+            if sum(info.file_size for info in bundle.infolist()) > _MAX_UNCOMPRESSED_BYTES:
+                raise ValueError("Backup exceeds the maximum restorable size.")
 
         encrypted = Path(
             encrypt_file_streaming(str(archive), config.BACKUP_ENCRYPTION_KEY)
