@@ -67,7 +67,7 @@ def _connect(path: Path):
 def load_state(
     database: Path, violations_file: Path, pending_file: Path
 ) -> tuple[dict, list]:
-    """Load SQLite state; import legacy JSON exactly once in one transaction."""
+    """Load SQLite state; import legacy JSON once only when SQLite is empty."""
     with _connect(database) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
@@ -84,24 +84,31 @@ def load_state(
         ).fetchone()
 
         if migrated is None:
-            violations = (
-                json.loads(violations_file.read_text(encoding="utf-8"))
-                if violations_file.is_file() else {}
-            )
-            pending = (
-                json.loads(pending_file.read_text(encoding="utf-8"))
-                if pending_file.is_file() else []
-            )
-            _validate_violations(violations)
-            _validate_pending(pending)
-            conn.execute(
-                "INSERT OR REPLACE INTO police_state(key, value) VALUES(?, ?)",
-                ("violations", json.dumps(violations, ensure_ascii=False)),
-            )
-            conn.execute(
-                "INSERT OR REPLACE INTO police_state(key, value) VALUES(?, ?)",
-                ("pending", json.dumps(pending, ensure_ascii=False)),
-            )
+            existing_state = conn.execute(
+                "SELECT 1 FROM police_state LIMIT 1"
+            ).fetchone()
+            if existing_state is None:
+                violations = (
+                    json.loads(violations_file.read_text(encoding="utf-8"))
+                    if violations_file.is_file() else {}
+                )
+                pending = (
+                    json.loads(pending_file.read_text(encoding="utf-8"))
+                    if pending_file.is_file() else []
+                )
+                _validate_violations(violations)
+                _validate_pending(pending)
+                conn.execute(
+                    "INSERT INTO police_state(key, value) VALUES(?, ?)",
+                    ("violations", json.dumps(violations, ensure_ascii=False)),
+                )
+                conn.execute(
+                    "INSERT INTO police_state(key, value) VALUES(?, ?)",
+                    ("pending", json.dumps(pending, ensure_ascii=False)),
+                )
+
+            # Existing SQLite rows are authoritative; never replace them with
+            # legacy JSON merely because an older DB lacks the migration marker.
             conn.execute(
                 "INSERT INTO police_meta(key, value) VALUES(?, ?)",
                 ("legacy_json_migrated", "1"),
