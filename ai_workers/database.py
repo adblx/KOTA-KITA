@@ -381,6 +381,7 @@ class Database:
         actor_id: int,
         decision: str,
         reason: str | None = None,
+        audit_action: str | None = None,
     ) -> tuple[bool, str]:
 
         if decision not in {"APPROVED", "REJECTED"}:
@@ -572,6 +573,30 @@ class Database:
                     ),
                 ),
             )
+
+            # Audit khusus untuk keputusan yang memiliki konsekuensi alur tambahan.
+            # Disimpan dalam transaksi yang sama dengan keputusan approval.
+            if audit_action:
+                con.execute(
+                    """
+                    INSERT INTO audit_log (
+                        at, actor_id, action,
+                        task_id, approval_id, details_json
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        iso(now),
+                        str(actor_id),
+                        audit_action,
+                        row["task_id"],
+                        approval_id,
+                        json.dumps(
+                            {"reason": clean_reason},
+                            ensure_ascii=False,
+                        ),
+                    ),
+                )
 
             # HANDOFF OTOMATIS MANAGER → MARKETING
             if (
