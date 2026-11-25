@@ -74,6 +74,7 @@ def _create_backup() -> dict:
 
         reports_dir = _project_path(config.REPORTS_DIR)
         included_state: list[str] = []
+        included_reports = 0
         report_files = []
         if reports_dir.is_dir() and not reports_dir.is_symlink():
             report_files = [
@@ -99,12 +100,13 @@ def _create_backup() -> dict:
                     report,
                     "reports/" + str(report.relative_to(reports_dir)),
                 )
+                included_reports += 1
 
             manifest = {
                 "created_at": datetime.now(timezone.utc).isoformat(),
                 "databases": [label for label, _ in snapshots],
                 "state_files": included_state,
-                "reports_included": bool(report_files),
+                "reports_included": included_reports > 0,
                 "format_version": 1,
             }
             bundle.writestr(
@@ -210,6 +212,7 @@ def restore_backup(
 
             actual_databases: set[str] = set()
             actual_state: set[str] = set()
+            actual_reports = 0
             for info in infos:
                 relative = _validate_archive_path(info.filename)
                 mode = (info.external_attr >> 16) & 0o170000
@@ -231,7 +234,9 @@ def restore_backup(
                         raise ValueError("Unexpected state file in backup.")
                     actual_state.add(parts[1])
                 elif parts[0] == "reports" and len(parts) > 1:
-                    pass
+                    if is_sensitive_file(Path(parts[-1])):
+                        raise ValueError("Sensitive file found in backup reports.")
+                    actual_reports += 1
                 else:
                     raise ValueError("Unexpected file in backup archive.")
 
@@ -252,6 +257,8 @@ def restore_backup(
                 raise ValueError("Database files do not match the backup manifest.")
             if actual_state != set(state_files):
                 raise ValueError("State files do not match the backup manifest.")
+            if bool(actual_reports) != manifest["reports_included"]:
+                raise ValueError("Report files do not match the backup manifest.")
 
         for label in databases:
             database = staging / "databases" / f"{label}.sqlite3"
