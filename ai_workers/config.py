@@ -2,6 +2,8 @@
 """Unified configuration for approvals, alternatives, backups, Drive and inference."""
 from __future__ import annotations
 
+import logging
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +20,52 @@ def env_bool(name: str, default: bool = False) -> bool:
     return os.getenv(name, str(default)).strip().lower() in {
         "1", "true", "yes", "on"
     }
+
+
+def env_int(
+    name: str,
+    default: int,
+    *,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> int:
+    """Read an optional integer without letting bad configuration break startup."""
+    raw = os.getenv(name, str(default)).strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        logging.warning("%s tidak valid; memakai nilai default.", name)
+        value = default
+
+    if minimum is not None:
+        value = max(minimum, value)
+    if maximum is not None:
+        value = min(maximum, value)
+    return value
+
+
+def env_float(
+    name: str,
+    default: float,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> float:
+    """Read a finite optional float and clamp it to a safe range."""
+    raw = os.getenv(name, str(default)).strip()
+    try:
+        value = float(raw)
+        if not math.isfinite(value):
+            raise ValueError
+    except (TypeError, ValueError):
+        logging.warning("%s tidak valid; memakai nilai default.", name)
+        value = default
+
+    if minimum is not None:
+        value = max(minimum, value)
+    if maximum is not None:
+        value = min(maximum, value)
+    return value
 
 
 @dataclass(frozen=True)
@@ -56,12 +104,11 @@ class Settings:
                 "http://127.0.0.1:11434"
             ).rstrip("/"),
             ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5:3b"),
-            approval_ttl_hours=max(
-                1, int(os.getenv("AI_APPROVAL_TTL_HOURS", "72"))
+            approval_ttl_hours=env_int(
+                "AI_APPROVAL_TTL_HOURS", 72, minimum=1
             ),
-            alternative_max_attempts=max(
-                0,
-                min(5, int(os.getenv("AI_ALTERNATIVE_MAX_ATTEMPTS", "3")))
+            alternative_max_attempts=env_int(
+                "AI_ALTERNATIVE_MAX_ATTEMPTS", 3, minimum=0, maximum=5
             ),
             ollama_enabled=env_bool("OLLAMA_ENABLED", False),
         )
@@ -113,12 +160,11 @@ INFERENCE_API_KEY = os.getenv(
 INFERENCE_MODEL = os.getenv(
     "INFERENCE_MODEL", ""
 ).strip()
-INFERENCE_TIMEOUT_SECONDS = float(
-    os.getenv("INFERENCE_TIMEOUT_SECONDS", "45")
+INFERENCE_TIMEOUT_SECONDS = env_float(
+    "INFERENCE_TIMEOUT_SECONDS", 45.0, minimum=1.0, maximum=300.0
 )
-INFERENCE_MAX_TOKENS = max(
-    64,
-    min(4096, int(os.getenv("INFERENCE_MAX_TOKENS", "1200")))
+INFERENCE_MAX_TOKENS = env_int(
+    "INFERENCE_MAX_TOKENS", 1200, minimum=64, maximum=4096
 )
 
 

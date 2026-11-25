@@ -1,15 +1,17 @@
 import asyncio
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
+import discord
 import main
 
 
 class FakeClient:
-    def __init__(self):
+    def __init__(self, start_error=None):
         self.closed = False
         self.marketing_bot = None
+        self.start_error = start_error
 
     def is_closed(self):
         return self.closed
@@ -21,6 +23,8 @@ class FakeClient:
         pass
 
     async def start(self, token):
+        if self.start_error is not None:
+            raise self.start_error
         raise asyncio.CancelledError
 
 
@@ -71,6 +75,73 @@ class SupervisorLifecycleTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertTrue(client.is_closed())
+
+    async def test_factory_failure_is_retried(self):
+        client = FakeClient()
+        with (
+            patch(
+                "main.create_bot",
+                side_effect=[
+                    RuntimeError("bad environment"),
+                    (client, "test-token", SimpleNamespace()),
+                ],
+            ) as factory,
+            patch("main.asyncio.sleep", new=AsyncMock()) as sleep,
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await main.supervise_bot("AI Manager")
+
+        self.assertEqual(factory.call_count, 2)
+        sleep.assert_awaited_once_with(5)
+        self.assertTrue(client.is_closed())
+
+    async def test_login_failure_is_retried_without_stopping_supervisor(self):
+        rejected = FakeClient(start_error=discord.LoginFailure("invalid token"))
+        replacement = FakeClient()
+        with (
+            patch(
+                "main.create_bot",
+                side_effect=[
+                    (rejected, "bad-token", SimpleNamespace()),
+                    (replacement, "new-token", SimpleNamespace()),
+                ],
+            ) as factory,
+            patch("main.asyncio.sleep", new=AsyncMock()) as sleep,
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await main.supervise_bot("AI Manager")
+
+        self.assertEqual(factory.call_count, 2)
+        sleep.assert_awaited_once_with(5)
+        self.assertTrue(rejected.is_closed())
+        self.assertTrue(replacement.is_closed())
+
+    async def test_duplicate_token_is_rechecked_instead_of_permanently_stopping(self):
+        main.ACTIVE_TOKENS["other bot"] = "duplicate-token"
+        duplicate = FakeClient()
+        replacement = FakeClient()
+        with (
+            patch(
+                "main.create_bot",
+                side_effect=[
+                    (duplicate, "duplicate-token", SimpleNamespace()),
+                    (replacement, "unique-token", SimpleNamespace()),
+                ],
+            ) as factory,
+            patch("main.asyncio.sleep", new=AsyncMock()) as sleep,
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await main.supervise_bot("AI Manager")
+
+        self.assertEqual(factory.call_count, 2)
+        sleep.assert_awaited_once_with(5)
+        self.assertTrue(duplicate.is_closed())
+        self.assertTrue(replacement.is_closed())
+
+    def test_retry_delay_is_bounded(self):
+        self.assertEqual(main.retry_delay(0), 5)
+        self.assertEqual(main.retry_delay(1), 10)
+        self.assertEqual(main.retry_delay(100), 300)
 
 
 if __name__ == "__main__":

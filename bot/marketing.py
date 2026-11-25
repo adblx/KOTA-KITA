@@ -18,7 +18,7 @@ import discord
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
-from ai_workers.config import Settings
+from ai_workers.config import Settings, env_int
 from ai_workers.database import Database
 from ai_workers.inference import InferenceClient
 from bot.voice_presence import join_silent_voice
@@ -346,9 +346,8 @@ class MarketingCog(commands.Cog):
         self._audit_locks = {}
         self._last_audit_at = {}
 
-        self.audit_cooldown_seconds = max(
-            60,
-            int(os.getenv("MARKETING_AUDIT_COOLDOWN_SECONDS", "300")),
+        self.audit_cooldown_seconds = env_int(
+            "MARKETING_AUDIT_COOLDOWN_SECONDS", 300, minimum=60
         )
 
         self.excluded_channel_ids = {
@@ -362,8 +361,8 @@ class MarketingCog(commands.Cog):
         self.db_path = self.settings.database_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        self.report_channel_id = int(
-            os.getenv("MARKETING_REPORT_CHANNEL_ID", "0") or "0"
+        self.report_channel_id = env_int(
+            "MARKETING_REPORT_CHANNEL_ID", 0, minimum=0
         )
 
         # Fail closed: publikasi tidak aktif sampai Owner menetapkan kanal target.
@@ -371,24 +370,24 @@ class MarketingCog(commands.Cog):
             "MARKETING_PUBLISH_CHANNEL_ID", ""
         ).strip()
         if raw_publish_channel_id and not raw_publish_channel_id.isdigit():
-            raise RuntimeError(
-                "MARKETING_PUBLISH_CHANNEL_ID harus berupa Discord Channel ID angka."
+            logging.error(
+                "MARKETING_PUBLISH_CHANNEL_ID tidak valid; "
+                "publikasi dinonaktifkan agar Bot Marketing tetap online."
             )
-        self.publish_channel_id = (
-            int(raw_publish_channel_id) if raw_publish_channel_id else None
-        )
-        self.publish_channel_source = (
-            "MARKETING_PUBLISH_CHANNEL_ID"
-            if raw_publish_channel_id
-            else "belum dikonfigurasi; publikasi dinonaktifkan"
-        )
+            self.publish_channel_id = None
+            self.publish_channel_source = "ID tidak valid; publikasi dinonaktifkan"
+        else:
+            self.publish_channel_id = (
+                int(raw_publish_channel_id) if raw_publish_channel_id else None
+            )
+            self.publish_channel_source = (
+                "MARKETING_PUBLISH_CHANNEL_ID"
+                if raw_publish_channel_id
+                else "belum dikonfigurasi; publikasi dinonaktifkan"
+            )
 
-        self.interval_hours = max(
-            1,
-            min(
-                168,
-                int(os.getenv("MARKETING_AUDIT_INTERVAL_HOURS", "24")),
-            ),
+        self.interval_hours = env_int(
+            "MARKETING_AUDIT_INTERVAL_HOURS", 24, minimum=1, maximum=168
         )
 
         self._init_schema()

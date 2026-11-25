@@ -25,6 +25,25 @@ BACKUP_INITIAL_DELAY_SECONDS = 300
 BACKUP_INTERVAL_SECONDS = 24 * 60 * 60
 BACKUP_RETRY_SECONDS = 60 * 60
 
+def retry_delay(attempt: int) -> int:
+    """Exponential retry delay capped at five minutes."""
+    return min(5 * (2 ** min(max(0, attempt), 6)), 300)
+
+
+async def wait_before_retry(label: str, attempt: int, reason: str) -> int:
+    delay = retry_delay(attempt)
+    next_attempt = attempt + 1
+    logging.warning(
+        "%s akan dicoba kembali dalam %s detik "
+        "(percobaan ke-%s; alasan=%s).",
+        label,
+        delay,
+        next_attempt,
+        reason,
+    )
+    await asyncio.sleep(delay)
+    return next_attempt
+
 
 async def backup_loop() -> None:
     """Create one encrypted backup daily; retry hourly after failures."""
@@ -60,24 +79,16 @@ def create_bot(label: str, restarting: bool = False):
     }
     module_name = module_names[label]
 
-    try:
-        module = importlib.import_module(module_name)
-        if restarting and label in ("Pak Polisi", "Pak Camat"):
-            module = importlib.reload(module)
+    module = importlib.import_module(module_name)
+    if restarting and label in ("Pak Polisi", "Pak Camat"):
+        module = importlib.reload(module)
 
-        if label == "AI Manager":
-            client, token = module.create_manager_bot()
-        elif label == "AI Marketing":
-            client, token = module.create_marketing_bot()
-        else:
-            client, token = module.bot, module.TOKEN
-    except Exception:
-        logging.exception(
-            "%s gagal dibuat. Periksa konfigurasi/import; bot ini tidak akan "
-            "di-retry karena kesalahan pembuatan instance.",
-            label,
-        )
-        raise
+    if label == "AI Manager":
+        client, token = module.create_manager_bot()
+    elif label == "AI Marketing":
+        client, token = module.create_marketing_bot()
+    else:
+        client, token = module.bot, module.TOKEN
 
     return client, token, module
 
@@ -124,16 +135,29 @@ async def supervise_bot(label: str) -> None:
         except asyncio.CancelledError:
             raise
         except Exception:
-            return
+            logging.exception(
+                "%s gagal dibuat karena import atau konfigurasi. "
+                "Supervisor tetap aktif dan akan mencoba ulang.",
+                label,
+            )
+            attempt = await wait_before_retry(
+                label, attempt, "pembuatan bot / import / konfigurasi"
+            )
+            restarting = True
+            continue
 
         if token in ACTIVE_TOKENS.values():
             logging.critical(
-                "Token %s sama dengan token bot lain. Bot ini dihentikan "
-                "untuk mencegah dua client memakai token yang sama.",
+                "Token %s sama dengan token bot lain. "
+                "Bot ini tidak dijalankan; periksa token di environment.",
                 label,
             )
             await close_bot(label, client, module)
-            return
+            attempt = await wait_before_retry(
+                label, attempt, "token duplikat"
+            )
+            restarting = True
+            continue
 
         ACTIVE_TOKENS[label] = token
         ACTIVE_CLIENTS[label] = client
@@ -168,13 +192,16 @@ async def supervise_bot(label: str) -> None:
             raise
         except (discord.LoginFailure, discord.PrivilegedIntentsRequired) as exc:
             logging.critical(
-                "%s dihentikan karena autentikasi/privileged intents: %s",
+                "%s gagal login atau privileged intents: %s. "
+                "Supervisor tetap aktif dan akan mencoba ulang.",
                 label,
                 exc,
             )
-            return
         except Exception:
-            logging.exception("%s mengalami kegagalan; hanya bot ini yang di-restart.", label)
+            logging.exception(
+                "%s mengalami kegagalan; hanya bot ini yang di-restart.",
+                label,
+            )
         finally:
             heartbeat_task.cancel()
             await asyncio.gather(heartbeat_task, return_exceptions=True)
@@ -187,28 +214,44 @@ async def supervise_bot(label: str) -> None:
                     ACTIVE_TOKENS.pop(label, None)
                 if label == "AI Marketing":
                     manager = ACTIVE_CLIENTS.get("AI Manager")
-                    if manager is not None and getattr(manager, "marketing_bot", None) is client:
+                    if (
+                        manager is not None
+                        and getattr(manager, "marketing_bot", None) is client
+                    ):
                         manager.marketing_bot = None
 
         if loop.time() - started_at >= 300:
             attempt = 0
 
-        delay = min(5 * (2 ** attempt), 300)
-        attempt += 1
-        restarting = True
-        logging.warning(
-            "%s akan dicoba kembali dalam %s detik (percobaan ke-%s).",
-            label,
-            delay,
-            attempt,
+        attempt = await wait_before_retry(
+            label, attempt, "koneksi terputus atau kegagalan runtime"
         )
-        await asyncio.sleep(delay)
+        restarting = True
 
+
+async def guarded_supervisor(label: str) -> None:
+    """Prevent an unexpected supervisor exception from stopping the process."""
+    while True:
+        try:
+            await supervise_bot(label)
+            logging.critical(
+                "Supervisor %s berhenti tanpa diminta; akan dijalankan ulang.",
+                label,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.exception(
+                "Supervisor %s mengalami kesalahan tak terduga; "
+                "akan dijalankan ulang.",
+                label,
+            )
+        await asyncio.sleep(30)
 
 async def main() -> None:
     labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
     tasks = [
-        asyncio.create_task(supervise_bot(label), name=f"supervisor:{label}")
+        asyncio.create_task(guarded_supervisor(label), name=f"supervisor:{label}")
         for label in labels
     ]
     backup_task = asyncio.create_task(backup_loop(), name="daily-backup")

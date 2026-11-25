@@ -1,0 +1,103 @@
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class BotStartupSmokeTests(unittest.TestCase):
+    def test_all_four_bots_import_and_complete_setup_without_discord_login(self):
+        script = r"""
+import asyncio
+import main
+
+async def run():
+    labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
+    clients = {}
+    modules = {}
+    try:
+        for label in labels:
+            client, token, module = main.create_bot(label)
+            clients[label] = client
+            modules[label] = module
+
+        await modules["Pak Camat"].bot.setup_hook()
+        await clients["AI Manager"].setup_hook()
+        await clients["AI Marketing"].setup_hook()
+
+        await clients["AI Manager"].remove_cog("AIWorkerCog")
+        await clients["AI Marketing"].remove_cog("MarketingCog")
+    finally:
+        for label in reversed(labels):
+            client = clients.get(label)
+            module = modules.get(label)
+            if client is not None and module is not None:
+                await main.close_bot(label, client, module)
+
+asyncio.run(run())
+"""
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            env = os.environ.copy()
+            env.update({
+                "PYTHONPATH": str(ROOT),
+                "POLISI_TOKEN": "dummy-polisi-token",
+                "CAMAT_TOKEN": "dummy-camat-token",
+                "MANAGER_DISCORD_BOT_TOKEN": "dummy-manager-token",
+                "MARKETING_DISCORD_BOT_TOKEN": "dummy-marketing-token",
+                "DISCORD_OWNER_ID": "123456789",
+                "APPROVAL_CHANNEL_ID": "123456789",
+                "AI_WORKER_DB_PATH": str(root / "ai_workers.sqlite3"),
+                "CAMAT_EXP_DB_PATH": str(root / "camat_exp.sqlite3"),
+                "POLISI_DB_PATH": str(root / "polisi.sqlite3"),
+                "POLISI_VOICE_CHANNEL_ID": "1001",
+                "POLISI_TEST_CHANNEL_ID": "1002",
+                "POLISI_CHANNEL_ID": "1003",
+                "POLISI_JAIL_CHANNEL_ID": "1004",
+                "POLISI_ANNOUNCE_CHANNEL_ID": "1005",
+                "POLISI_KEYWORDS_B64": "e30=",
+                "CAMAT_RULES_CHANNEL_ID": "2001",
+                "CAMAT_ROLE_CHANNEL_ID": "2002",
+                "CAMAT_WELCOME_CHANNEL_ID": "2003",
+                "CAMAT_VOICE_CHANNEL_ID": "2004",
+                "CAMAT_LEVEL_UP_CHANNEL_ID": "2005",
+                "CAMAT_TEST_CHANNEL_ID": "2006",
+                "CAMAT_KTP_CHANNEL_ID": "2007",
+                "CAMAT_FIND_VOICE_CHANNEL_ID": "invalid-optional-id",
+                "CAMAT_TEMP_VOICE_CREATE_CHANNEL_ID": "invalid-optional-id",
+                "MARKETING_REPORT_CHANNEL_ID": "invalid-optional-id",
+                "MARKETING_PUBLISH_CHANNEL_ID": "invalid-optional-id",
+                "MARKETING_AUDIT_COOLDOWN_SECONDS": "invalid",
+                "MARKETING_AUDIT_INTERVAL_HOURS": "invalid",
+                "AI_APPROVAL_TTL_HOURS": "invalid",
+                "AI_ALTERNATIVE_MAX_ATTEMPTS": "invalid",
+                "INFERENCE_TIMEOUT_SECONDS": "invalid",
+                "INFERENCE_MAX_TOKENS": "invalid",
+                "HEALTHCHECKS_PING_POLISI_URL": "",
+                "HEALTHCHECKS_PING_CAMAT_URL": "",
+                "HEALTHCHECKS_PING_MANAGER_URL": "",
+                "HEALTHCHECKS_PING_MARKETING_URL": "",
+            })
+            result = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+
+        self.assertEqual(
+            result.returncode,
+            0,
+            msg=f"Startup smoke test failed.\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
