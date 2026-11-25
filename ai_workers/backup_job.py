@@ -32,11 +32,14 @@ def _run_backup() -> dict:
     archive = backup_dir / ("kota-kita-full-" + stamp + ".zip")
     snapshots = []
 
-    databases = (
+    databases = [
         ("ai_workers", _project_path(config.DB_PATH)),
         ("camat_exp", _project_path(config.CAMAT_EXP_DB_PATH)),
         ("polisi", _project_path(config.POLISI_DB_PATH)),
-    )
+    ]
+    monitor_db = _project_path(config.TELEGRAM_MONITOR_DB_PATH)
+    if monitor_db.is_file():
+        databases.append(("telegram_monitor", monitor_db))
     state_files = (
         _project_path("violations.json"),
         _project_path("pending_punishments.json"),
@@ -139,8 +142,14 @@ def restore_backup(encrypted_backup: str, destination: str, encryption_key: str)
             if manifest.get("format_version") != 1:
                 raise ValueError("Unsupported backup format.")
             databases = manifest.get("databases")
-            if not isinstance(databases, list) or not {"ai_workers", "camat_exp", "polisi"}.issubset(databases):
-                raise ValueError("Backup does not contain all required databases.")
+            required_databases = {"ai_workers", "camat_exp", "polisi"}
+            allowed_databases = required_databases | {"telegram_monitor"}
+            if (
+                not isinstance(databases, list)
+                or not required_databases.issubset(databases)
+                or not set(databases).issubset(allowed_databases)
+            ):
+                raise ValueError("Backup does not contain the required databases.")
 
             for info in bundle.infolist():
                 relative = PurePosixPath(info.filename)
@@ -157,7 +166,7 @@ def restore_backup(encrypted_backup: str, destination: str, encryption_key: str)
                     shutil.copyfileobj(source, dest)
                 os.chmod(output, 0o600)
 
-        for label in ("ai_workers", "camat_exp", "polisi"):
+        for label in databases:
             database = staging / "databases" / (label + ".sqlite3")
             if not database.is_file():
                 raise ValueError(f"Backup database is missing: {label}")
