@@ -45,7 +45,7 @@ from ai_workers.camat_ktp import (
 from ai_workers.camat_simulation import SimulasiMemberView
 from ai_workers.camat_voice import (
     announce_level_up as _announce_level_up,
-    start_voice_points_loop, on_voice_state_update,
+    start_voice_points_loop, on_voice_state_update, voice_points_loop,
 )
 
 logging.basicConfig(
@@ -503,6 +503,14 @@ async def tes_camat_error(ctx, error):
         error,
         exc_info=error
     )
+
+
+async def shutdown():
+    """Stop the voice worker before this module's bot instance is replaced."""
+    if voice_points_loop.is_running():
+        voice_points_loop.cancel()
+    if not bot.is_closed():
+        await bot.close()
 
 
 # ==================================================
