@@ -119,6 +119,11 @@ class MonitorStore:
                     new_status TEXT NOT NULL,
                     occurred_at TEXT NOT NULL
                 )
+            """)            conn.execute("""
+                CREATE TABLE IF NOT EXISTS monitor_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
             """)
 
     def update_status(self, name: str, status: str, last_ping: str | None) -> str | None:
@@ -159,6 +164,21 @@ class MonitorStore:
             ).fetchone()
         return dict(row) if row else None
 
+    def get_offset(self) -> int | None:
+        with db_connection(self.path) as conn:
+            row = conn.execute(
+                "SELECT value FROM monitor_meta WHERE key='telegram_update_offset'"
+            ).fetchone()
+        return int(row["value"]) if row else None
+
+    def set_offset(self, offset: int) -> None:
+        with db_connection(self.path) as conn:
+            conn.execute(
+                "INSERT INTO monitor_meta(key, value) VALUES('telegram_update_offset', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(offset),),
+            )
+
     def get_history(self, limit: int = 10) -> list[dict]:
         limit = max(1, min(30, int(limit)))
         with db_connection(self.path) as conn:
@@ -174,7 +194,7 @@ class TelegramMonitor:
         self.settings = settings
         self.store = MonitorStore(settings["db_path"])
         self.session: aiohttp.ClientSession | None = None
-        self.offset: int | None = None
+        self.offset: int | None = self.store.get_offset()
 
     async def api_json(self, url: str, *, headers: dict | None = None, payload: dict | None = None):
         timeout = aiohttp.ClientTimeout(total=40)
@@ -347,6 +367,7 @@ class TelegramMonitor:
                 for update in updates or []:
                     self.offset = update["update_id"] + 1
                     await self.handle_update(update)
+                    await asyncio.to_thread(self.store.set_offset, self.offset)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
