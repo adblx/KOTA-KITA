@@ -342,6 +342,25 @@ class BackupSecurityTests(unittest.TestCase):
                     "legacy",
                 )
 
+    def test_restore_rejects_symlinked_destination(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            outside = root / "outside"
+            outside.mkdir()
+            destination = root / "restore-link"
+            try:
+                destination.symlink_to(outside, target_is_directory=True)
+            except OSError:
+                self.skipTest("Symlinks are unavailable in this environment")
+
+            with self.assertRaisesRegex(ValueError, "must not be a symlink"):
+                backup_job.restore_backup(
+                    str(root / "unused.zip.enc"),
+                    str(destination),
+                    Fernet.generate_key().decode(),
+                )
+            self.assertEqual(list(outside.iterdir()), [])
+
     def test_restore_rejects_path_traversal_without_writing_outside_staging(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
