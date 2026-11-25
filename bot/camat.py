@@ -499,8 +499,7 @@ async def tes_camat_error(ctx, error):
 
     logging.error(
         "Perintah tes Pak Camat gagal: %s",
-        error,
-        exc_info=error
+        type(error).__name__,
     )
 
 
