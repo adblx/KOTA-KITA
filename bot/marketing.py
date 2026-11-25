@@ -1161,6 +1161,8 @@ Skema JSON wajib:
         async with lock:
             now = datetime.now(timezone.utc)
             with self.connect() as con:
+                # Serialize the reservation across restarts and multiple processes.
+                con.execute("BEGIN IMMEDIATE")
                 last_run = con.execute(
                     "SELECT started_at, status FROM marketing_audit_runs WHERE guild_id = ?",
                     (str(guild.id),),
