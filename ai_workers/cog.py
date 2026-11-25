@@ -1285,8 +1285,8 @@ class AIWorkerCog(commands.Cog):
                     f"  Solusi: {failure.get('remedy', 'Periksa konfigurasi dan status provider.')}"
                 )
         provider_diagnostic = (
-            "\\n\\nProvider berhasil: " + str(report.get("ai_analysis_method", "tidak ada")) +
-            "\\nProvider gagal:\\n" + "\\n".join(provider_lines)
+            "\n\nProvider berhasil: " + str(report.get("ai_analysis_method", "tidak ada")) +
+            "\nProvider gagal:\n" + "\n".join(provider_lines)
             if provider_lines else ""
         )
 
@@ -1294,12 +1294,12 @@ class AIWorkerCog(commands.Cog):
             if status_report.get("status") == "AI_PROVIDER_FAILURE":
                 await self.send_long(
                     ctx,
-                    "**LAPORAN KEGAGALAN PROVIDER AI MARKETING → AI MANAGER**\\n"
-                    f"Server: {ctx.guild.name}\\n"
-                    f"Report ID: {row['report_id']}\\n"
-                    "Status: Semua 8 provider gagal. Audit dihentikan; tidak ada retry hari ini.\\n"
-                    + "\\n".join(provider_lines)
-                    + "\\n\\nAI Marketing hanya melapor ke AI Manager. AI Manager meneruskan laporan kepada Owner."
+                    "**LAPORAN KEGAGALAN PROVIDER AI MARKETING → AI MANAGER**\n"
+                    f"Server: {ctx.guild.name}\n"
+                    f"Report ID: {row['report_id']}\n"
+                    "Status: Semua 8 provider gagal. Audit dihentikan; tidak ada retry hari ini.\n"
+                    + "\n".join(provider_lines)
+                    + "\n\nAI Marketing hanya melapor ke AI Manager. AI Manager meneruskan laporan kepada Owner."
                 )
                 return
 
@@ -1307,15 +1307,15 @@ class AIWorkerCog(commands.Cog):
             score_text = f"{highest}/100" if highest is not None else "tidak ada kandidat"
             await self.send_long(
                 ctx,
-                "**LAPORAN INTERNAL AI MARKETING → AI MANAGER**\\n"
-                f"Server: {ctx.guild.name}\\n"
-                f"Report ID: {row['report_id']}\\n"
-                "Status: Audit selesai; tidak ada proposal yang diteruskan.\\n"
-                f"Skor tertinggi: {score_text}\\n"
-                f"Ambang minimum: {status_report.get('threshold', 75)}/100\\n"
-                f"Alasan: {status_report.get('reason', 'INSUFFICIENT_EVIDENCE')}\\n"
+                "**LAPORAN INTERNAL AI MARKETING → AI MANAGER**\n"
+                f"Server: {ctx.guild.name}\n"
+                f"Report ID: {row['report_id']}\n"
+                "Status: Audit selesai; tidak ada proposal yang diteruskan.\n"
+                f"Skor tertinggi: {score_text}\n"
+                f"Ambang minimum: {status_report.get('threshold', 75)}/100\n"
+                f"Alasan: {status_report.get('reason', 'INSUFFICIENT_EVIDENCE')}\n"
                 f"Penjelasan: {status_report.get('explanation', 'Tidak ada kandidat yang memenuhi syarat.')}"
-                + provider_diagnostic + "\\n\\n"
+                + provider_diagnostic + "\n\n"
                 "Laporan ini diteruskan oleh AI Manager. AI Marketing tidak menghubungi Owner secara langsung."
             )
             return
@@ -1323,11 +1323,11 @@ class AIWorkerCog(commands.Cog):
         if provider_lines:
             await self.send_long(
                 ctx,
-                "**DIAGNOSTIK PROVIDER AI MARKETING → AI MANAGER**\\n"
-                f"Server: {ctx.guild.name}\\n"
-                f"Provider berhasil: {report.get('ai_analysis_method', 'tidak diketahui')}\\n"
-                + "\\n".join(provider_lines)
-                + "\\n\\nAI Marketing melaporkan kegagalan dan provider pengganti kepada AI Manager untuk diteruskan kepada Owner."
+                "**DIAGNOSTIK PROVIDER AI MARKETING → AI MANAGER**\n"
+                f"Server: {ctx.guild.name}\n"
+                f"Provider berhasil: {report.get('ai_analysis_method', 'tidak diketahui')}\n"
+                + "\n".join(provider_lines)
+                + "\n\nAI Marketing melaporkan kegagalan dan provider pengganti kepada AI Manager untuk diteruskan kepada Owner."
             )
 
         report_key = (str(ctx.guild.id), int(row["report_id"]))
