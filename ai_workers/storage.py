@@ -153,7 +153,7 @@ def decrypt_file_streaming(path: str, key: str, output_path: str) -> str:
     )
     temporary = Path(temporary_name)
     try:
-        with encrypted.open("rb") as source:
+        with os.fdopen(fd, "wb") as destination, encrypted.open("rb") as source:
             header = source.read(len(_STREAM_MAGIC) + 12)
             if len(header) != len(_STREAM_MAGIC) + 12 or not header.startswith(_STREAM_MAGIC):
                 raise ValueError("Unsupported streaming backup format.")
@@ -170,16 +170,15 @@ def decrypt_file_streaming(path: str, key: str, output_path: str) -> str:
                 algorithms.AES(raw_key), modes.GCM(header[len(_STREAM_MAGIC):], tag)
             ).decryptor()
             remaining = file_size - data_start - tag_size
-            with os.fdopen(fd, "wb") as destination:
-                while remaining:
-                    chunk = source.read(min(_STREAM_CHUNK_SIZE, remaining))
-                    if not chunk:
-                        raise ValueError("Encrypted backup is truncated.")
-                    remaining -= len(chunk)
-                    destination.write(decryptor.update(chunk))
-                destination.write(decryptor.finalize())
-                destination.flush()
-                os.fsync(destination.fileno())
+            while remaining:
+                chunk = source.read(min(_STREAM_CHUNK_SIZE, remaining))
+                if not chunk:
+                    raise ValueError("Encrypted backup is truncated.")
+                remaining -= len(chunk)
+                destination.write(decryptor.update(chunk))
+            destination.write(decryptor.finalize())
+            destination.flush()
+            os.fsync(destination.fileno())
         os.chmod(temporary, 0o600)
         os.replace(temporary, output)
     except Exception:
