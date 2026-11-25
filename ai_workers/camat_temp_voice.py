@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 
 import discord
+from ai_workers.config import env_int
 
 
-CREATE_CHANNEL_ID = int(os.getenv("CAMAT_TEMP_VOICE_CREATE_CHANNEL_ID", "0") or 0)
+CREATE_CHANNEL_ID = env_int("CAMAT_TEMP_VOICE_CREATE_CHANNEL_ID", 0, minimum=0)
 ROOM_PREFIX = "KOTA_KITA_TEMP_VOICE:"
 _GUILD_LOCKS: dict[int, asyncio.Lock] = {}
 

@@ -9,6 +9,7 @@ import logging
 import os
 import random
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -64,14 +65,28 @@ RANKS = [
 ]
 
 
+@contextmanager
 def get_exp_connection():
-    conn = sqlite3.connect(EXP_DB, timeout=30)
+    conn = sqlite3.connect(EXP_DB, timeout=15)
     conn.row_factory = sqlite3.Row
-    return conn
+    conn.execute("PRAGMA busy_timeout = 15000")
+    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        with conn:
+            yield conn
+    finally:
+        if os.name == "posix":
+            for suffix in ("", "-wal", "-shm"):
+                path = Path(str(EXP_DB) + suffix)
+                if path.exists():
+                    os.chmod(path, 0o600)
+        conn.close()
 
 
 def init_exp_database():
     with get_exp_connection() as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
         # Tabel lama dipertahankan untuk migrasi dan kompatibilitas.
         conn.execute("""
             CREATE TABLE IF NOT EXISTS member_exp (
@@ -188,10 +203,31 @@ def set_member_points(guild_id, user_id, chat_points=None, voice_points=None):
     return int(row["chat_points"]), int(row["voice_points"])
 
 def add_member_points(guild_id, user_id, track, amount):
-    chat, voice = get_member_points(guild_id, user_id)
-    if track == "chat":
-        return set_member_points(guild_id, user_id, chat_points=chat + amount)
-    return set_member_points(guild_id, user_id, voice_points=voice + amount)
+    amount = int(amount)
+    if amount < 0:
+        raise ValueError("Point amount cannot be negative.")
+    if track not in {"chat", "voice"}:
+        raise ValueError("Track must be 'chat' or 'voice'.")
+    column = "chat_points" if track == "chat" else "voice_points"
+    with get_exp_connection() as conn:
+        conn.execute(
+            f"""
+            INSERT INTO member_points (guild_id, user_id, {column})
+            VALUES (?, ?, ?)
+            ON CONFLICT(guild_id, user_id) DO UPDATE SET
+                {column} = member_points.{column} + excluded.{column}
+            """,
+            (guild_id, user_id, amount),
+        )
+        row = conn.execute(
+            """
+            SELECT chat_points, voice_points
+            FROM member_points
+            WHERE guild_id = ? AND user_id = ?
+            """,
+            (guild_id, user_id),
+        ).fetchone()
+    return int(row["chat_points"]), int(row["voice_points"])
 
 
 def get_member_exp(guild_id, user_id):

@@ -33,9 +33,13 @@ def create_manager_bot():
 
     @bot.event
     async def on_command_error(ctx, error):
-        # Two bots share the same prefix; silently ignore commands meant for the other bot.
         if isinstance(error, commands.CommandNotFound):
             return
-        raise error
+        command_name = ctx.command.qualified_name if ctx.command else "unknown"
+        logging.error(
+            "[MANAGER COMMAND ERROR] Command=%s | ErrorType=%s",
+            command_name,
+            type(error).__name__,
+        )
 
     return bot, token

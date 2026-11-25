@@ -13,6 +13,8 @@ import discord
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
+from ai_workers import polisi_storage
+
 # Folder utama Kota Kita. Semua credential dan ID Discord dibaca dari .env.
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env", override=False)
@@ -30,7 +32,10 @@ JAIL_CHANNEL_ID = required_id("POLISI_JAIL_CHANNEL_ID")
 ANNOUNCE_CHANNEL_ID = required_id("POLISI_ANNOUNCE_CHANNEL_ID")
 
 VIOLATIONS_FILE = BASE_DIR / "violations.json"
-PENDING_FILE = BASE_DIR / "pending_punishments.json"
+PENDING_FILE = BASE_DIR / "pending_punishments.json"  # one-time migration source
+POLISI_DB_PATH = Path(os.getenv("POLISI_DB_PATH", "data/polisi.sqlite3"))
+if not POLISI_DB_PATH.is_absolute():
+    POLISI_DB_PATH = BASE_DIR / POLISI_DB_PATH
 
 TOKEN = os.getenv("POLISI_TOKEN", "").strip()
 if not TOKEN:
@@ -48,32 +53,22 @@ except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
 if not isinstance(KEYWORDS, dict):
     raise RuntimeError("Konfigurasi keyword Polisi harus berupa objek JSON.")
 
-if VIOLATIONS_FILE.exists():
-    with open(VIOLATIONS_FILE, "r", encoding="utf-8") as f:
-        user_violations = json.load(f)
-else:
-    user_violations = {}
-
-if PENDING_FILE.exists():
-    with open(PENDING_FILE, "r", encoding="utf-8") as f:
-        pending_punishments = json.load(f)
-else:
-    pending_punishments = []
-
-
-def save_json(path, data):
-    temp = path.with_suffix(".tmp")
-    with open(temp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-    os.replace(temp, path)
+try:
+    user_violations, pending_punishments = polisi_storage.load_state(
+        POLISI_DB_PATH, VIOLATIONS_FILE, PENDING_FILE
+    )
+except Exception as exc:
+    raise RuntimeError(
+        "Data Pak Polisi gagal dimuat/migrasi; bot dihentikan agar data tidak hilang."
+    ) from exc
 
 
 def save_violations():
-    save_json(VIOLATIONS_FILE, user_violations)
+    polisi_storage.save_violations(POLISI_DB_PATH, user_violations)
 
 
 def save_pending():
-    save_json(PENDING_FILE, pending_punishments)
+    polisi_storage.save_pending(POLISI_DB_PATH, pending_punishments)
 
 
 def get_total_points(user_id):
@@ -161,20 +156,28 @@ async def process_pending_punishments():
 
             elif item["action"] == "unjail":
                 member = guild.get_member(item["user_id"])
-                role = guild.get_role(item["role_id"])
+                if member is None:
+                    try:
+                        member = await guild.fetch_member(item["user_id"])
+                    except discord.NotFound:
+                        member = None
 
+                role = guild.get_role(item["role_id"])
                 if member and role:
                     await member.remove_roles(
                         role,
                         reason="Masa hukuman penjara berakhir"
                     )
 
+                # Persist completion before the non-critical announcement.
+                pending_punishments.remove(item)
+                save_pending()
                 jail = guild.get_channel(JAIL_CHANNEL_ID)
-                
                 if member and jail:
                     await jail.send(
                         f"{member.mention} telah bebas dari penjara."
                     )
+                continue
 
             pending_punishments.remove(item)
             save_pending()
@@ -247,35 +250,16 @@ async def on_ready():
     if not process_pending_punishments.is_running():
         process_pending_punishments.start()
 
+    # Lakukan koneksi awal sebelum loop pemeliharaan dimulai.
+    # Saat reconnect berikutnya, loop yang sudah berjalan menangani pemulihan,
+    # sehingga on_ready tidak bersaing dengan loop untuk koneksi voice yang sama.
     if not maintain_police_voice.is_running():
-        maintain_police_voice.start()
-
-    channel = bot.get_channel(VOICE_CHANNEL_ID)
-
-    if channel is None:
         try:
-            channel = await bot.fetch_channel(VOICE_CHANNEL_ID)
-        except discord.HTTPException as e:
-            print(f"Gagal menemukan voice channel: {e}")
-            return
+            await ensure_police_voice()
+        except (discord.DiscordException, asyncio.TimeoutError, OSError):
+            logging.exception("Gagal melakukan koneksi awal voice Pak Polisi.")
 
-    if not isinstance(channel, discord.VoiceChannel):
-        print("ID tersebut bukan voice channel.")
-        return
-
-    voice = channel.guild.voice_client
-
-    try:
-        if voice and voice.is_connected():
-            if voice.channel.id != channel.id:
-                await voice.move_to(channel)
-        else:
-            await channel.connect(self_deaf=True, self_mute=True)
-
-        print(f"Berhasil join voice: {channel.name}")
-
-    except (discord.HTTPException, asyncio.TimeoutError) as e:
-        print(f"Gagal join voice: {e}")
+        maintain_police_voice.start()
 
 
 @bot.event
@@ -370,14 +354,14 @@ async def give_punishment(
             await member.timeout(until, reason=reason)
 
             jail = guild.get_channel(JAIL_CHANNEL_ID)
-
             jail_role = discord.utils.get(
                 guild.roles,
                 name="🔒narapidana"
             )
 
             if jail and jail_role:
-                await member.add_roles(jail_role, reason=reason)
+                # Record recovery before adding the role, so a crash cannot
+                # leave a jail role with no scheduled release.
                 pending_punishments.append({
                     "guild_id": guild.id,
                     "user_id": member.id,
@@ -386,6 +370,7 @@ async def give_punishment(
                     "expires_at": until.timestamp()
                 })
                 save_pending()
+                await member.add_roles(jail_role, reason=reason)
 
                 await jail.send(
                     f"{member.mention} dijebloskan ke penjara "
@@ -400,7 +385,6 @@ async def give_punishment(
                 datetime.datetime.now(datetime.timezone.utc).timestamp()
                 + duration
             )
-            await guild.ban(member, reason=reason)
             pending_punishments.append({
                 "guild_id": guild.id,
                 "user_id": member.id,
@@ -409,6 +393,7 @@ async def give_punishment(
                 "expires_at": expires
             })
             save_pending()
+            await guild.ban(member, reason=reason)
 
         elif action == "ban":
             await guild.ban(member, reason=reason)
@@ -448,8 +433,7 @@ async def tes_polisi(ctx):
         ("Channel pengumuman kota", announce is not None),
         ("Channel penjara", jail is not None),
         ("Role 🔒narapidana", jail_role is not None),
-        ("File data pelanggaran", True),
-        ("File hukuman tertunda", True),
+        ("Database data Polisi", POLISI_DB_PATH.is_file()),
     ]
 
     lines = [
@@ -478,10 +462,8 @@ async def tes_polisi(ctx):
         "| 6+ | Ban permanen |",
         "",
         "**3. Pemeriksaan penyimpanan**",
-        f"📁 `violations.json`: "
-        f"{'Ada' if VIOLATIONS_FILE.exists() else 'Belum dibuat'}",
-        f"📁 `pending_punishments.json`: "
-        f"{'Ada' if PENDING_FILE.exists() else 'Belum dibuat'}",
+        f"🗄️ `polisi.sqlite3`: "
+        f"{'Ada' if POLISI_DB_PATH.is_file() else 'Belum dibuat'}",
         "",
         "⚠️ **MODE SIMULASI**",
         "Tidak ada anggota yang dihukum, tidak ada poin yang diubah,",
@@ -499,10 +481,30 @@ async def tes_polisi_error(ctx, error):
 
     logging.error(
         "Perintah tespolisi gagal: %s",
-        error,
-        exc_info=error
+        type(error).__name__,
     )
 
+
+
+async def shutdown():
+    """Stop and await background loops before replacing this bot instance."""
+    tasks_to_wait = []
+
+    for loop in (
+        cleanup_violations,
+        process_pending_punishments,
+        maintain_police_voice,
+    ):
+        task = loop.get_task()
+        if task is not None:
+            loop.cancel()
+            tasks_to_wait.append(task)
+
+    if tasks_to_wait:
+        await asyncio.gather(*tasks_to_wait, return_exceptions=True)
+
+    if not bot.is_closed():
+        await bot.close()
 
 
 async def start():

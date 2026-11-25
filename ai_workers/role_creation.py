@@ -886,15 +886,15 @@ class RoleCreationService:
             )
 
         except Exception as exc:
-            logging.exception(
-                "Eksekusi pembuatan role gagal (%s)",
-                approval_id,
+            logging.error(
+                "Eksekusi pembuatan role gagal: approval=%s error_type=%s",
+                approval_id, type(exc).__name__,
             )
 
             self.db.finish_role_creation(
                 approval_id,
                 success=False,
-                error=str(exc),
+                error=type(exc).__name__,
             )
 
 

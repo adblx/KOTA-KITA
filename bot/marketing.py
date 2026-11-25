@@ -18,7 +18,7 @@ import discord
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
-from ai_workers.config import Settings
+from ai_workers.config import Settings, env_int
 from ai_workers.database import Database
 from ai_workers.inference import InferenceClient
 from bot.voice_presence import join_silent_voice
@@ -34,6 +34,31 @@ load_dotenv(ROOT / ".env")
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+SCORE_WEIGHTS = {
+    "bukti": 30,
+    "relevansi": 25,
+    "kelayakan": 20,
+    "keterukuran": 15,
+    "risiko_dan_kebaruan": 10,
+}
+MIN_PROPOSAL_SCORE = 75
+
+
+def score_candidate(item: dict) -> tuple[int, bool]:
+    """Calculate a conservative 0–100 score from bounded, explicit components."""
+    components = item.get("skor")
+    if not isinstance(components, dict):
+        return 0, False
+
+    values = []
+    for name, maximum in SCORE_WEIGHTS.items():
+        value = components.get(name)
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= maximum:
+            return 0, False
+        values.append(value)
+    return sum(values), True
 
 
 def split_discord_message(content: str, limit: int = 1800):
@@ -319,12 +344,7 @@ class MarketingCog(commands.Cog):
         self.ai = InferenceClient()
 
         self._audit_locks = {}
-        self._last_audit_at = {}
-
-        self.audit_cooldown_seconds = max(
-            60,
-            int(os.getenv("MARKETING_AUDIT_COOLDOWN_SECONDS", "300")),
-        )
+        self.audit_max_age_seconds = 24 * 60 * 60
 
         self.excluded_channel_ids = {
             int(value.strip())
@@ -337,8 +357,8 @@ class MarketingCog(commands.Cog):
         self.db_path = self.settings.database_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        self.report_channel_id = int(
-            os.getenv("MARKETING_REPORT_CHANNEL_ID", "0") or "0"
+        self.report_channel_id = env_int(
+            "MARKETING_REPORT_CHANNEL_ID", 0, minimum=0
         )
 
         # Fail closed: publikasi tidak aktif sampai Owner menetapkan kanal target.
@@ -346,24 +366,24 @@ class MarketingCog(commands.Cog):
             "MARKETING_PUBLISH_CHANNEL_ID", ""
         ).strip()
         if raw_publish_channel_id and not raw_publish_channel_id.isdigit():
-            raise RuntimeError(
-                "MARKETING_PUBLISH_CHANNEL_ID harus berupa Discord Channel ID angka."
+            logging.error(
+                "MARKETING_PUBLISH_CHANNEL_ID tidak valid; "
+                "publikasi dinonaktifkan agar Bot Marketing tetap online."
             )
-        self.publish_channel_id = (
-            int(raw_publish_channel_id) if raw_publish_channel_id else None
-        )
-        self.publish_channel_source = (
-            "MARKETING_PUBLISH_CHANNEL_ID"
-            if raw_publish_channel_id
-            else "belum dikonfigurasi; publikasi dinonaktifkan"
-        )
+            self.publish_channel_id = None
+            self.publish_channel_source = "ID tidak valid; publikasi dinonaktifkan"
+        else:
+            self.publish_channel_id = (
+                int(raw_publish_channel_id) if raw_publish_channel_id else None
+            )
+            self.publish_channel_source = (
+                "MARKETING_PUBLISH_CHANNEL_ID"
+                if raw_publish_channel_id
+                else "belum dikonfigurasi; publikasi dinonaktifkan"
+            )
 
-        self.interval_hours = max(
-            1,
-            min(
-                168,
-                int(os.getenv("MARKETING_AUDIT_INTERVAL_HOURS", "24")),
-            ),
+        self.interval_hours = env_int(
+            "MARKETING_AUDIT_INTERVAL_HOURS", 24, minimum=1, maximum=168
         )
 
         self._init_schema()
@@ -408,6 +428,12 @@ class MarketingCog(commands.Cog):
                     profile_text TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     updated_by TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS marketing_audit_runs (
+                    guild_id TEXT PRIMARY KEY,
+                    started_at TEXT NOT NULL,
+                    status TEXT NOT NULL
                 );
             """)
 
@@ -729,12 +755,18 @@ TUGAS ANALISIS:
 1. Nilai kondisi pertumbuhan dan aktivitas berdasarkan bukti.
 2. Jelaskan apa yang benar-benar diketahui dan apa yang belum bisa disimpulkan.
 3. Identifikasi peluang pengembangan komunitas yang masuk akal.
-4. Susun maksimal 3 prioritas tindakan. Setiap tindakan harus:
-   - spesifik dan bisa dilakukan,
-   - gratis atau tanpa biaya,
-   - menyebutkan tujuan,
-   - menyebutkan cara mengukur hasil,
-   - menyebutkan jangka waktu uji yang wajar.
+4. Susun maksimal 3 kandidat tindakan. Setiap kandidat harus spesifik, gratis,
+   feasible, terukur, berbeda dari riwayat, dan aman.
+   Beri skor komponen integer sesuai batas berikut:
+   - bukti: 0–30 (kekuatan dan kecukupan bukti yang tersedia),
+   - relevansi: 0–25 (kesesuaian dengan masalah dan profil komunitas),
+   - kelayakan: 0–20 (dapat dijalankan dengan kemampuan Marketing saat ini),
+   - keterukuran: 0–15 (keberhasilan dapat diamati secara realistis),
+   - risiko_dan_kebaruan: 0–10 (risiko rendah dan tidak mengulang tindakan lama).
+   Total dihitung sistem, bukan kamu. Hanya kandidat dengan total minimal 75/100
+   yang boleh diteruskan sebagai usulan. Jangan menaikkan skor demi memenuhi ambang.
+   Jika tidak ada kandidat yang layak, kosongkan prioritas_tindakan dan jelaskan
+   alasan tidak adanya proposal.
 5. Berikan ide aktivitas yang relevan dengan profil komunitas (gaming/mabar, pertemanan dan obrolan santai, kreator/streamer, kegiatan sosial/event). Perlakukan semuanya sebagai pilar yang mungkin, bukan bukti bahwa anggota menyukai semuanya. Usulkan validasi minat secara sukarela sebelum kampanye besar.
 6. Tentukan deliverable_type untuk setiap prioritas:
    - NATIVE_POLL hanya jika usulan berupa voting/survei dengan 2–10 pilihan tetap yang dapat diklik pada Discord Poll asli.
@@ -772,12 +804,22 @@ Skema JSON wajib:
       "tujuan": "hasil yang ingin dicapai",
       "cara_ukur": "metrik atau bukti keberhasilan",
       "durasi_uji": "jangka waktu pengujian",
+      "skor": {
+        "bukti": 0,
+        "relevansi": 0,
+        "kelayakan": 0,
+        "keterukuran": 0,
+        "risiko_dan_kebaruan": 0
+      },
+      "alasan_skor": "alasan singkat berdasarkan bukti",
       "deliverable_type": "NATIVE_POLL atau TEXT_PUBLICATION"
     }
   ],
   "data_tambahan": [
     "data yang perlu dikumpulkan pada audit berikutnya"
   ],
+  "alasan_tidak_ada_proposal": "INSUFFICIENT_EVIDENCE, NO_RELEVANT_OPPORTUNITY, atau NO_FEASIBLE_ACTION",
+  "penjelasan_tidak_ada_proposal": "alasan faktual jika tidak ada kandidat",
   "keterbatasan": "hal penting yang belum bisa disimpulkan dari data"
 }
 """
@@ -854,22 +896,18 @@ Skema JSON wajib:
             for index, item in enumerate(priorities[:3], start=1):
 
                 if isinstance(item, dict):
+                    score, score_valid = score_candidate(item)
                     normalized_priorities.append({
-                        "prioritas": str(
-                            item.get("prioritas", index)
-                        ),
-                        "tindakan": str(
-                            item.get("tindakan", "")
-                        )[:700],
-                        "tujuan": str(
-                            item.get("tujuan", "")
-                        )[:400],
-                        "cara_ukur": str(
-                            item.get("cara_ukur", "")
-                        )[:400],
-                        "durasi_uji": str(
-                            item.get("durasi_uji", "")
-                        )[:150],
+                        "prioritas": str(item.get("prioritas", index)),
+                        "tindakan": str(item.get("tindakan", ""))[:700],
+                        "tujuan": str(item.get("tujuan", ""))[:400],
+                        "cara_ukur": str(item.get("cara_ukur", ""))[:400],
+                        "durasi_uji": str(item.get("durasi_uji", ""))[:150],
+                        "skor": dict(item.get("skor", {})) if isinstance(item.get("skor"), dict) else {},
+                        "skor_total": score,
+                        "skor_valid": score_valid,
+                        "alasan_skor": str(item.get("alasan_skor", ""))[:400],
+                        "layak_diajukan": score_valid and score >= MIN_PROPOSAL_SCORE,
                         "deliverable_type": (
                             "NATIVE_POLL"
                             if str(item.get("deliverable_type", "")).upper().strip() == "NATIVE_POLL"
@@ -902,6 +940,15 @@ Skema JSON wajib:
             "data_tambahan": clean_list(
                 data.get("data_tambahan", []), 5
             ),
+            "alasan_tidak_ada_proposal": (
+                str(data.get("alasan_tidak_ada_proposal", "INSUFFICIENT_EVIDENCE")).upper().strip()
+                if str(data.get("alasan_tidak_ada_proposal", "INSUFFICIENT_EVIDENCE")).upper().strip()
+                in {"INSUFFICIENT_EVIDENCE", "NO_RELEVANT_OPPORTUNITY", "NO_FEASIBLE_ACTION"}
+                else "INSUFFICIENT_EVIDENCE"
+            ),
+            "penjelasan_tidak_ada_proposal": str(
+                data.get("penjelasan_tidak_ada_proposal", "")
+            )[:800],
             "keterbatasan": str(
                 data.get("keterbatasan", "")
             )[:800],
@@ -981,6 +1028,10 @@ Skema JSON wajib:
                     block.append(
                         f"• **Durasi Uji:** {item['durasi_uji']}"
                     )
+                block.append(
+                    f"• **Skor Kelayakan:** {item.get('skor_total', 0)}/100 "
+                    f"({'LOLOS' if item.get('layak_diajukan') else 'TIDAK LOLOS'} ambang {MIN_PROPOSAL_SCORE})"
+                )
 
                 priority_sections.append(
                     "\n".join(block)
@@ -1109,20 +1160,38 @@ Skema JSON wajib:
 
         async with lock:
             now = datetime.now(timezone.utc)
-            last_run = self._last_audit_at.get(guild.id)
-
-            if last_run and (
-                now - last_run
-            ).total_seconds() < self.audit_cooldown_seconds:
-
-                cached = self.load_latest_report(guild.id)
-
-                if cached:
-                    logging.info(
-                        "Marketing audit dilewati karena cooldown: guild=%s",
-                        guild.id,
-                    )
-                    return cached
+            with self.connect() as con:
+                # Serialize the reservation across restarts and multiple processes.
+                con.execute("BEGIN IMMEDIATE")
+                last_run = con.execute(
+                    "SELECT started_at, status FROM marketing_audit_runs WHERE guild_id = ?",
+                    (str(guild.id),),
+                ).fetchone()
+                if last_run:
+                    try:
+                        last_started = datetime.fromisoformat(last_run["started_at"])
+                    except (TypeError, ValueError):
+                        last_started = now - timedelta(days=2)
+                    if (now - last_started).total_seconds() < self.audit_max_age_seconds:
+                        cached = self.load_latest_report(guild.id)
+                        logging.info(
+                            "Marketing audit dilewati: batas satu audit per 24 jam; guild=%s status=%s",
+                            guild.id, last_run["status"],
+                        )
+                        return cached or {
+                            "guild_id": str(guild.id),
+                            "marketing_status_report": {
+                                "status": "AUDIT_COOLDOWN",
+                                "reason": "Audit sudah dimulai dalam 24 jam terakhir.",
+                            },
+                        }
+                con.execute(
+                    """INSERT INTO marketing_audit_runs(guild_id, started_at, status)
+                       VALUES (?, ?, 'RUNNING')
+                       ON CONFLICT(guild_id) DO UPDATE SET
+                         started_at=excluded.started_at, status='RUNNING'""",
+                    (str(guild.id), now.isoformat(timespec="seconds")),
+                )
 
             report = self.build_report(guild)
 
@@ -1132,17 +1201,56 @@ Skema JSON wajib:
                 )
 
                 report["ai_analysis"] = analysis
-                report["ai_analysis_method"] = "gemini"
+                report["ai_analysis_method"] = self.ai.last_provider or "unknown"
+                report["ai_provider_failures"] = self.ai.last_failures
+                if analysis.get("format") == "structured":
+                    candidates = analysis.get("prioritas_tindakan", [])
+                    eligible = [
+                        item for item in candidates
+                        if isinstance(item, dict) and item.get("layak_diajukan") is True
+                    ]
+                    if not eligible:
+                        highest = max(
+                            (item for item in candidates if isinstance(item, dict)),
+                            key=lambda item: int(item.get("skor_total", 0)),
+                            default=None,
+                        )
+                        report["marketing_status_report"] = {
+                            "status": "COMPLETED_NO_PROPOSAL",
+                            "threshold": MIN_PROPOSAL_SCORE,
+                            "provider_failures": self.ai.last_failures,
+                            "successful_fallback": self.ai.last_provider,
+                            "highest_score": int(highest.get("skor_total", 0)) if highest else None,
+                            "reason": (
+                                "BELOW_THRESHOLD" if highest else
+                                analysis.get("alasan_tidak_ada_proposal", "INSUFFICIENT_EVIDENCE")
+                            ),
+                            "explanation": (
+                                f"Kandidat tertinggi memperoleh {highest.get('skor_total', 0)}/100, "
+                                f"di bawah ambang {MIN_PROPOSAL_SCORE}. "
+                                f"Alasan penilaian: {highest.get('alasan_skor') or 'Skor komponen tidak mencukupi.'}"
+                                if highest else
+                                analysis.get("penjelasan_tidak_ada_proposal")
+                                or "Tidak ditemukan kandidat yang didukung bukti dan layak dijalankan."
+                            ),
+                        }
 
                 logging.info(
-                    "Marketing audit analysis generated: guild=%s method=gemini",
-                    guild.id,
+                    "Marketing audit analysis generated: guild=%s provider=%s previous_failures=%s",
+                    guild.id, self.ai.last_provider, len(self.ai.last_failures),
                 )
 
-            except Exception:
-                logging.exception(
-                    "Gemini gagal menganalisis laporan Marketing."
-                )
+            except Exception as exc:
+                logging.exception("Semua jalur analisis AI Marketing gagal.")
+                failures = getattr(exc, "failures", [])
+                report["ai_provider_failures"] = failures
+                if failures:
+                    report["marketing_status_report"] = {
+                        "status": "AI_PROVIDER_FAILURE",
+                        "reason": "ALL_PROVIDERS_FAILED",
+                        "providers": failures,
+                        "explanation": "Audit AI dihentikan karena seluruh provider gagal. Tidak ada percobaan ulang pada hari yang sama.",
+                    }
 
                 report["ai_analysis"] = {
                     "format": "text",
@@ -1170,9 +1278,11 @@ Skema JSON wajib:
                     ),
                 )
 
-            self._last_audit_at[guild.id] = datetime.now(
-                timezone.utc
-            )
+            with self.connect() as con:
+                con.execute(
+                    "UPDATE marketing_audit_runs SET status = ? WHERE guild_id = ?",
+                    ("AI_FAILURE" if report.get("marketing_status_report", {}).get("status") == "AI_PROVIDER_FAILURE" else "COMPLETED", str(guild.id)),
+                )
 
             logging.info(
                 "Marketing audit saved for guild %s",
@@ -1275,9 +1385,9 @@ Skema JSON wajib:
             try:
                 return normalize_marketing_poll(result)
             except ValueError:
-                logging.exception(
-                    "Marketing native poll response rejected; raw_preview=%r",
-                    result[:1200],
+                logging.error(
+                    "Marketing native poll response ditolak; ErrorType=%s",
+                    "ValueError",
                 )
                 raise
 
@@ -1328,9 +1438,9 @@ Skema JSON wajib:
                 ),
             )
         except ValueError:
-            logging.exception(
-                "Marketing publication response rejected; raw_preview=%r",
-                result[:1200],
+            logging.error(
+                "Marketing publication response ditolak; ErrorType=%s",
+                "ValueError",
             )
             raise
         if len(content) > 1900:
@@ -1579,9 +1689,9 @@ Skema JSON wajib:
             )
 
         except Exception as exc:
-            logging.exception(
-                "Pemrosesan tugas Marketing gagal: %s",
-                task_id,
+            logging.error(
+                "Pemrosesan tugas Marketing gagal: task=%s error_type=%s",
+                task_id, type(exc).__name__,
             )
 
             # Hanya lepaskan reservasi jika Discord belum mengembalikan pesan.
@@ -1602,10 +1712,7 @@ Skema JSON wajib:
             try:
                 self.db.finish_task(
                     task_id,
-                    result=(
-                        "Gagal memublikasikan konten: "
-                        f"{type(exc).__name__}: {str(exc)[:300]}"
-                    ),
+                    result=f"Gagal memublikasikan konten: {type(exc).__name__}",
                     success=False,
                     worker="Marketing",
                 )
@@ -1907,8 +2014,16 @@ Skema JSON wajib:
         self.process_approved_tasks.start()
 
     async def cog_unload(self):
-        self.scheduled_audit.cancel()
-        self.process_approved_tasks.cancel()
+        tasks_to_wait = []
+
+        for loop in (self.scheduled_audit, self.process_approved_tasks):
+            task = loop.get_task()
+            if task is not None:
+                loop.cancel()
+                tasks_to_wait.append(task)
+
+        if tasks_to_wait:
+            await asyncio.gather(*tasks_to_wait, return_exceptions=True)
 
 
 # ============================================================
@@ -1954,6 +2069,11 @@ def create_marketing_bot():
         if isinstance(error, commands.CommandNotFound):
             return
 
-        raise error
+        command_name = ctx.command.qualified_name if ctx.command else "unknown"
+        logging.error(
+            "[MARKETING COMMAND ERROR] Command=%s | ErrorType=%s",
+            command_name,
+            type(error).__name__,
+        )
 
     return bot, token

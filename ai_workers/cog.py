@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -245,8 +246,11 @@ class AIWorkerCog(commands.Cog):
         if not self.monitor_marketing_reports.is_running():
             self.monitor_marketing_reports.start()
 
-    def cog_unload(self) -> None:
-        self.monitor_marketing_reports.cancel()
+    async def cog_unload(self) -> None:
+        task = self.monitor_marketing_reports.get_task()
+        if task is not None:
+            self.monitor_marketing_reports.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     # ==================================================
     # HELPERS
@@ -401,31 +405,6 @@ class AIWorkerCog(commands.Cog):
         items: list[dict] = []
         seen: set[str] = set()
 
-        recommendations = report.get("recommendations", [])
-        if isinstance(recommendations, list):
-            for item in recommendations[:4]:
-                if not isinstance(item, dict):
-                    continue
-                action = str(item.get("action", "")).strip()
-                finding = str(item.get("finding", "")).strip()
-                if not action:
-                    continue
-                key = action.casefold()
-                if key in seen:
-                    continue
-                seen.add(key)
-                items.append({
-                    "source": "Rekomendasi Marketing",
-                    "priority": str(item.get("priority", "UNASSESSED")),
-                    "proposal": action,
-                    "context": finding,
-                    "evidence": str(item.get("evidence", "")).strip(),
-                    "goal": str(item.get("goal", "")).strip(),
-                    "measure": str(item.get("measure", "")).strip(),
-                    "duration": str(item.get("duration", "")).strip(),
-                    "deliverable_type": "TEXT_PUBLICATION",
-                })
-
         ai_analysis = report.get("ai_analysis")
         if isinstance(ai_analysis, dict):
             priorities = ai_analysis.get("prioritas_tindakan", [])
@@ -434,7 +413,11 @@ class AIWorkerCog(commands.Cog):
                     if not isinstance(item, dict):
                         continue
                     action = str(item.get("tindakan", "")).strip()
-                    if not action:
+                    if (
+                        not action
+                        or item.get("layak_diajukan") is not True
+                        or int(item.get("skor_total", 0)) < 75
+                    ):
                         continue
                     key = action.casefold()
                     if key in seen:
@@ -449,6 +432,7 @@ class AIWorkerCog(commands.Cog):
                         "goal": str(item.get("tujuan", "")).strip(),
                         "measure": str(item.get("cara_ukur", "")).strip(),
                         "duration": str(item.get("durasi_uji", "")).strip(),
+                        "score": int(item.get("skor_total", 0)),
                         "deliverable_type": (
                             "NATIVE_POLL"
                             if str(item.get("deliverable_type", "")).upper().strip() == "NATIVE_POLL"
@@ -462,22 +446,6 @@ class AIWorkerCog(commands.Cog):
     def format_marketing_original_proposals(report: dict) -> str:
         """Render Marketing source recommendations without rewriting their meaning."""
         lines = []
-        recommendations = report.get("recommendations", [])
-        if isinstance(recommendations, list):
-            for index, item in enumerate(recommendations[:4], start=1):
-                if not isinstance(item, dict):
-                    continue
-                finding = str(item.get("finding", "")).strip()
-                action = str(item.get("action", "")).strip()
-                evidence = str(item.get("evidence", "")).strip()
-                priority = str(item.get("priority", "UNASSESSED")).strip()
-                if finding or action:
-                    lines.append(
-                        f"{index}. [{priority}] {finding}\n"
-                        f"   Usulan Marketing: {action}\n"
-                        f"   Bukti Marketing: {evidence}"
-                    )
-
         ai_analysis = report.get("ai_analysis")
         if isinstance(ai_analysis, dict):
             priorities = ai_analysis.get("prioritas_tindakan", [])
@@ -485,9 +453,9 @@ class AIWorkerCog(commands.Cog):
                 for index, item in enumerate(priorities[:3], start=1):
                     if isinstance(item, dict):
                         action = str(item.get("tindakan", "")).strip()
-                        if action:
+                        if action and item.get("layak_diajukan") is True and int(item.get("skor_total", 0)) >= 75:
                             lines.append(
-                                f"Prioritas AI Marketing {index}: {action}\n"
+                                f"Prioritas AI Marketing {index} [{item.get('skor_total', 0)}/100]: {action}\n"
                                 f"Tujuan: {str(item.get('tujuan', '')).strip()}\n"
                                 f"Ukuran keberhasilan: {str(item.get('cara_ukur', '')).strip()}\n"
                                 f"Durasi uji: {str(item.get('durasi_uji', '')).strip()}"
@@ -1027,7 +995,7 @@ class AIWorkerCog(commands.Cog):
                 "⚠️ **Manager gagal memproses laporan Marketing**\n"
                 f"Server ID: `{guild_id}`\n"
                 f"Report ID: `{report_id}`\n"
-                f"Detail: `{str(error)[:700]}`\n"
+                "Detail: periksa log internal AI Manager. Detail error tidak dikirim lewat DM.\n"
                 "Laporan belum dinyatakan selesai. Sistem akan mencoba ulang setelah jeda."
             )
         except Exception:
@@ -1157,11 +1125,11 @@ class AIWorkerCog(commands.Cog):
                         guild_id, report_id,
                     )
             except Exception as exc:
-                logging.exception(
-                    "Pemrosesan otomatis laporan Marketing gagal: guild=%s report=%s",
-                    guild_id, report_id,
+                logging.error(
+                    "Pemrosesan otomatis laporan Marketing gagal: guild=%s report=%s error_type=%s",
+                    guild_id, report_id, type(exc).__name__,
                 )
-                failure = f"{type(exc).__name__}: {exc}"
+                failure = type(exc).__name__
                 self.db.finish_manager_report(
                     guild_id, report_id, success=False,
                     error=failure,
@@ -1307,6 +1275,61 @@ class AIWorkerCog(commands.Cog):
             )
             return
 
+        status_report = report.get("marketing_status_report")
+        provider_failures = report.get("ai_provider_failures", [])
+        provider_lines = []
+        for failure in provider_failures if isinstance(provider_failures, list) else []:
+            if isinstance(failure, dict):
+                provider_lines.append(
+                    f"- {failure.get('provider', 'Provider')}: {failure.get('reason', 'Alasan tidak tersedia')}\n"
+                    f"  Solusi: {failure.get('remedy', 'Periksa konfigurasi dan status provider.')}"
+                )
+        provider_diagnostic = (
+            "\n\nProvider berhasil: " + str(report.get("ai_analysis_method", "tidak ada")) +
+            "\nProvider gagal:\n" + "\n".join(provider_lines)
+            if provider_lines else ""
+        )
+
+        if isinstance(status_report, dict):
+            if status_report.get("status") == "AI_PROVIDER_FAILURE":
+                await self.send_long(
+                    ctx,
+                    "**LAPORAN KEGAGALAN PROVIDER AI MARKETING → AI MANAGER**\n"
+                    f"Server: {ctx.guild.name}\n"
+                    f"Report ID: {row['report_id']}\n"
+                    "Status: Semua 3 provider gagal. Audit dihentikan; tidak ada retry hari ini.\n"
+                    + "\n".join(provider_lines)
+                    + "\n\nAI Marketing hanya melapor ke AI Manager. AI Manager meneruskan laporan kepada Owner."
+                )
+                return
+
+            highest = status_report.get("highest_score")
+            score_text = f"{highest}/100" if highest is not None else "tidak ada kandidat"
+            await self.send_long(
+                ctx,
+                "**LAPORAN INTERNAL AI MARKETING → AI MANAGER**\n"
+                f"Server: {ctx.guild.name}\n"
+                f"Report ID: {row['report_id']}\n"
+                "Status: Audit selesai; tidak ada proposal yang diteruskan.\n"
+                f"Skor tertinggi: {score_text}\n"
+                f"Ambang minimum: {status_report.get('threshold', 75)}/100\n"
+                f"Alasan: {status_report.get('reason', 'INSUFFICIENT_EVIDENCE')}\n"
+                f"Penjelasan: {status_report.get('explanation', 'Tidak ada kandidat yang memenuhi syarat.')}"
+                + provider_diagnostic + "\n\n"
+                "Laporan ini diteruskan oleh AI Manager. AI Marketing tidak menghubungi Owner secara langsung."
+            )
+            return
+
+        if provider_lines:
+            await self.send_long(
+                ctx,
+                "**DIAGNOSTIK PROVIDER AI MARKETING → AI MANAGER**\n"
+                f"Server: {ctx.guild.name}\n"
+                f"Provider berhasil: {report.get('ai_analysis_method', 'tidak diketahui')}\n"
+                + "\n".join(provider_lines)
+                + "\n\nAI Marketing melaporkan kegagalan dan provider pengganti kepada AI Manager untuk diteruskan kepada Owner."
+            )
+
         report_key = (str(ctx.guild.id), int(row["report_id"]))
         if report_key in self._auto_processing_reports and not getattr(ctx, "manager_auto", False):
             await ctx.reply(
@@ -1386,22 +1409,25 @@ BATAS KEMAMPUAN MARKETING (WAJIB DIPATUHI):
     bahwa setiap pesan setelah publikasi disebabkan oleh satu post tertentu.
 
 ATURAN KEPUTUSAN:
-14. Maksimal satu proposal. Pilih tindakan baru paling sederhana yang sesuai data,
+14. Kandidat asli Marketing hanya dapat dipertimbangkan jika skor kelayakannya
+    sudah dihitung sistem dan minimal 75/100. Jangan memasukkan kandidat tanpa skor,
+    skor tidak valid, atau skor di bawah 75 sebagai usulan Marketing.
+15. Maksimal satu proposal. Pilih tindakan baru paling sederhana yang sesuai data,
     berbeda dari riwayat, dan masuk dalam batas kemampuan di atas.
-15. Jika usulan berupa polling dengan pilihan jawaban tetap, pertahankan sebagai
+16. Jika usulan berupa polling dengan pilihan jawaban tetap, pertahankan sebagai
     NATIVE_POLL dan jangan mengubahnya menjadi instruksi memberi reaksi/komentar.
     Jika usulan meminta jawaban bebas melalui komentar, gunakan TEXT_PUBLICATION.
-16. Prioritas LOW tetap BOLEH dan dapat menghasilkan proposal. Jika ada eksperimen
+17. Prioritas LOW tetap BOLEH dan dapat menghasilkan proposal. Jika ada eksperimen
     baru yang feasible, jelas, terukur secara agregat, dan risikonya rendah,
     ajukan proposal LOW agar Owner yang memutuskan.
-17. Gunakan NONE hanya bila tidak ada tindakan yang sekaligus feasible, relevan,
+18. Gunakan NONE hanya bila tidak ada tindakan yang sekaligus feasible, relevan,
     dan cukup berbeda dari tindakan terdahulu. Jangan mengisi proposal kosong
     sambil menetapkan LOW/MEDIUM/HIGH.
-18. Manager tidak dapat memverifikasi izin efektif Bot Marketing karena botnya
+19. Manager tidak dapat memverifikasi izin efektif Bot Marketing karena botnya
     terpisah. Untuk pesan teks, market destination harus menunjukkan View Channel
     dan Send Messages = YA. Untuk NATIVE_POLL, Marketing juga wajib memverifikasi
     Send Polls = YA sebelum mengirim; jika tidak, publikasi dibatalkan.
-19. Jangan menyatakan tindakan sudah disetujui atau sudah dilaksanakan.
+20. Jangan menyatakan tindakan sudah disetujui atau sudah dilaksanakan.
 
 Jika membuat proposal, jelaskan tujuan, bukti, konsep konten satu pesan,
 perbedaan dari strategi terdahulu, batas izin, metrik agregat yang akan diamati,

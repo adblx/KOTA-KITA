@@ -5,6 +5,7 @@ import logging
 import os
 
 import discord
+from ai_workers.config import env_int
 
 
 log = logging.getLogger(__name__)
@@ -15,9 +16,7 @@ ALLOWED_ROLE_IDS = {
     for value in os.getenv("CAMAT_MESSAGE_ALLOWED_ROLE_IDS", "").split(",")
     if value.strip().isdigit()
 }
-OWNER_ID = int(
-    os.getenv("DISCORD_OWNER_ID", os.getenv("CAMAT_OWNER_ID", "0")) or 0
-)
+OWNER_ID = env_int("DISCORD_OWNER_ID", 0, minimum=0)
 PAGE_SIZE = 25
 VIEW_TIMEOUT = 180
 EMBED_COLOR = discord.Color.blurple()
