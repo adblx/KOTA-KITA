@@ -9,6 +9,7 @@ import logging
 import os
 import random
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -64,12 +65,22 @@ RANKS = [
 ]
 
 
+@contextmanager
 def get_exp_connection():
     conn = sqlite3.connect(EXP_DB, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 15000")
     conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    try:
+        with conn:
+            yield conn
+    finally:
+        if os.name == "posix":
+            for suffix in ("", "-wal", "-shm"):
+                path = Path(str(EXP_DB) + suffix)
+                if path.exists():
+                    os.chmod(path, 0o600)
+        conn.close()
 
 
 def init_exp_database():
