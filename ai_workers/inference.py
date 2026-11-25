@@ -50,9 +50,10 @@ class InferenceClient:
     def _provider_configs():
         providers = []
         for name, prefix in FALLBACK_PROVIDERS:
-            base = os.getenv(f"{prefix}_BASE_URL", "").strip().rstrip("/")
+            default_base = "https://api.groq.com/openai/v1" if prefix == "GROQ" else ""
+            base = os.getenv(f"{prefix}_BASE_URL", "").strip().rstrip("/") or default_base
             key = os.getenv(f"{prefix}_API_KEY", "").strip()
-            model = os.getenv(f"{prefix}_MODEL", "").strip()
+            model = os.getenv(f"{prefix}_MODEL", "").strip() or next(iter(FREE_MODELS[name]))
             if prefix == "CLOUDFLARE":
                 account = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
                 if not base and account:
