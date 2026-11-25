@@ -77,6 +77,9 @@ CAMAT_EXP_DB_PATH = os.getenv(
 POLISI_DB_PATH = os.getenv(
     "POLISI_DB_PATH", "data/polisi.sqlite3"
 )
+TELEGRAM_MONITOR_DB_PATH = os.getenv(
+    "TELEGRAM_MONITOR_DB_PATH", "data/telegram_monitor.sqlite3"
+)
 REPORTS_DIR = os.getenv(
     "AI_WORKER_REPORTS_DIR", "data/reports"
 )
