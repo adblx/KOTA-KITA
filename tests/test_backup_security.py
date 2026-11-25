@@ -84,6 +84,9 @@ class BackupSecurityTests(unittest.TestCase):
                 db.commit()
                 db.close()
             (root / "reports" / "daily.txt").write_text("report", encoding="utf-8")
+            (root / "reports" / "service-account.json").write_text("secret", encoding="utf-8")
+            (root / "reports" / "client.p12").write_text("private key", encoding="utf-8")
+            (root / "reports" / ".env.production").write_text("private", encoding="utf-8")
             try:
                 (root / "reports" / "external.txt").symlink_to(outside)
             except OSError:
@@ -118,6 +121,9 @@ class BackupSecurityTests(unittest.TestCase):
                 self.assertIn("state/pending_punishments.json", names)
                 self.assertIn("reports/daily.txt", names)
                 self.assertNotIn("reports/external.txt", names)
+                self.assertNotIn("reports/service-account.json", names)
+                self.assertNotIn("reports/client.p12", names)
+                self.assertNotIn("reports/.env.production", names)
                 manifest = json.loads(bundle.read("manifest.json"))
                 self.assertEqual(
                     set(manifest["databases"]),
