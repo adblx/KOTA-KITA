@@ -14,7 +14,7 @@ Set the Wispbyte startup command to:
 python main.py
 ```
 
-The runtime package intentionally excludes `.env`, `data/`, legacy state files, tests, and the old `Bot.zip`. Keep the existing private `.env` and production `data/` directory intact when updating code. Do not replace `.env` with `env.example`; use `env.example` only as a reference for variable names. Back up production databases before any manual file replacement.
+The runtime package intentionally excludes `.env`, `data/`, legacy state files, tests, and the old `Bot.zip`. Keep the existing private `.env`, production `data/` directory, and root `violations.json` / `pending_punishments.json` files intact when updating code; Polisi may need the JSON files as one-time migration sources if its SQLite store has not been initialized. Do not replace `.env` with `env.example`; use `env.example` only as a reference for variable names. Replace previously committed credentials with newly rotated values before startup. Back up production databases before any manual file replacement.
 
 The four Discord bots run under independent supervisors in one Python process. A bot-level failure restarts only that bot; a full process crash or event-loop stall can still affect all four.
 
