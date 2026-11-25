@@ -6,6 +6,8 @@ from .storage import snapshot_sqlite, encrypt_file, make_report_archive, prune_o
 from .drive_backup import upload_file
 
 def _run_backup() -> dict:
+    if not config.BACKUP_ENCRYPTION_KEY:
+        raise RuntimeError("Backup encryption key is required; no backup was created.")
     Path(config.BACKUP_DIR).mkdir(parents=True, exist_ok=True)
     db_snapshot = snapshot_sqlite(config.DB_PATH, config.BACKUP_DIR)
     db_snapshot = encrypt_file(db_snapshot, config.BACKUP_ENCRYPTION_KEY)
