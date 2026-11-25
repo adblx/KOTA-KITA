@@ -38,7 +38,7 @@ class BackupSecurityTests(unittest.TestCase):
             (root / "reports").mkdir()
             (root / "violations.json").write_text('{"123": []}', encoding="utf-8")
             (root / "pending_punishments.json").write_text("[]", encoding="utf-8")
-            for name in ("ai_workers.sqlite3", "camat_exp.sqlite3"):
+            for name in ("ai_workers.sqlite3", "camat_exp.sqlite3", "polisi.sqlite3"):
                 db = sqlite3.connect(root / "data" / name)
                 db.execute("CREATE TABLE sample (value TEXT)")
                 db.execute("INSERT INTO sample VALUES ('preserved')")
@@ -52,6 +52,7 @@ class BackupSecurityTests(unittest.TestCase):
                 PROJECT_ROOT=root,
                 DB_PATH="data/ai_workers.sqlite3",
                 CAMAT_EXP_DB_PATH="data/camat_exp.sqlite3",
+                POLISI_DB_PATH="data/polisi.sqlite3",
                 BACKUP_DIR="backups",
                 REPORTS_DIR="reports",
                 BACKUP_ENCRYPTION_KEY=key,
@@ -59,7 +60,7 @@ class BackupSecurityTests(unittest.TestCase):
             ):
                 result = backup_job._run_backup()
 
-            self.assertEqual(result["database_count"], 2)
+            self.assertEqual(result["database_count"], 3)
             encrypted_path = root / "backups" / result["backup_file"]
             self.assertTrue(encrypted_path.is_file())
             payload = Fernet(key.encode()).decrypt(encrypted_path.read_bytes())
@@ -67,11 +68,12 @@ class BackupSecurityTests(unittest.TestCase):
                 names = set(bundle.namelist())
                 self.assertIn("databases/ai_workers.sqlite3", names)
                 self.assertIn("databases/camat_exp.sqlite3", names)
+                self.assertIn("databases/polisi.sqlite3", names)
                 self.assertIn("state/violations.json", names)
                 self.assertIn("state/pending_punishments.json", names)
                 self.assertIn("reports/daily.txt", names)
                 manifest = json.loads(bundle.read("manifest.json"))
-                self.assertEqual(set(manifest["databases"]), {"ai_workers", "camat_exp"})
+                self.assertEqual(set(manifest["databases"]), {"ai_workers", "camat_exp", "polisi"})
             self.assertEqual(
                 sorted(p.suffix for p in (root / "backups").iterdir()),
                 [".enc"],
