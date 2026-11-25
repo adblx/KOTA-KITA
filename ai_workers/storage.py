@@ -1,6 +1,7 @@
 """SQLite snapshots and safe backup-file utilities."""
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import sqlite3
@@ -9,6 +10,11 @@ import time
 import zipfile
 from pathlib import Path
 from typing import Optional
+
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+_STREAM_MAGIC = b"KOTAKITA1"
+_STREAM_CHUNK_SIZE = 1024 * 1024
 
 
 def _safe_label(label: str) -> str:
@@ -86,6 +92,100 @@ def encrypt_file(path: str, key: str) -> str:
         temporary.unlink(missing_ok=True)
         raise
     return str(dest)
+
+
+def encrypt_file_streaming(path: str, key: str) -> str:
+    """Encrypt a large backup with streaming AES-GCM; no whole-file RAM copy."""
+    if not key:
+        raise RuntimeError("Backup encryption key is required; plaintext backup is blocked.")
+    src = Path(path)
+    if src.is_symlink():
+        raise RuntimeError("Plaintext backup source must not be a symlink.")
+    if not src.is_file():
+        raise FileNotFoundError(str(src))
+    try:
+        raw_key = base64.urlsafe_b64decode(key.encode("ascii"))
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError("Invalid backup encryption key.") from exc
+    if len(raw_key) != 32:
+        raise ValueError("Invalid backup encryption key.")
+
+    nonce = os.urandom(12)
+    encryptor = Cipher(algorithms.AES(raw_key), modes.GCM(nonce)).encryptor()
+    dest = src.with_suffix(src.suffix + ".enc")
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=dest.name + ".", suffix=".tmp", dir=dest.parent
+    )
+    temporary = Path(temporary_name)
+    try:
+        with src.open("rb") as source, os.fdopen(fd, "wb") as output:
+            output.write(_STREAM_MAGIC + nonce)
+            while chunk := source.read(_STREAM_CHUNK_SIZE):
+                output.write(encryptor.update(chunk))
+            output.write(encryptor.finalize())
+            output.write(encryptor.tag)
+            output.flush()
+            os.fsync(output.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, dest)
+        src.unlink()
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    return str(dest)
+
+
+def decrypt_file_streaming(path: str, key: str, output_path: str) -> str:
+    """Authenticate and decrypt a streaming AES-GCM backup to a new file."""
+    encrypted = Path(path)
+    output = Path(output_path)
+    if encrypted.is_symlink() or not encrypted.is_file():
+        raise FileNotFoundError(str(encrypted))
+    try:
+        raw_key = base64.urlsafe_b64decode(key.encode("ascii"))
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError("Invalid backup encryption key.") from exc
+    if len(raw_key) != 32:
+        raise ValueError("Invalid backup encryption key.")
+
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=output.name + ".", suffix=".tmp", dir=output.parent
+    )
+    temporary = Path(temporary_name)
+    try:
+        with encrypted.open("rb") as source:
+            header = source.read(len(_STREAM_MAGIC) + 12)
+            if len(header) != len(_STREAM_MAGIC) + 12 or not header.startswith(_STREAM_MAGIC):
+                raise ValueError("Unsupported streaming backup format.")
+            source.seek(0, os.SEEK_END)
+            file_size = source.tell()
+            tag_size = 16
+            data_start = len(header)
+            if file_size < data_start + tag_size:
+                raise ValueError("Encrypted backup is truncated.")
+            source.seek(file_size - tag_size)
+            tag = source.read(tag_size)
+            source.seek(data_start)
+            decryptor = Cipher(
+                algorithms.AES(raw_key), modes.GCM(header[len(_STREAM_MAGIC):], tag)
+            ).decryptor()
+            remaining = file_size - data_start - tag_size
+            with os.fdopen(fd, "wb") as destination:
+                while remaining:
+                    chunk = source.read(min(_STREAM_CHUNK_SIZE, remaining))
+                    if not chunk:
+                        raise ValueError("Encrypted backup is truncated.")
+                    remaining -= len(chunk)
+                    destination.write(decryptor.update(chunk))
+                destination.write(decryptor.finalize())
+                destination.flush()
+                os.fsync(destination.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, output)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    return str(output)
 
 
 def is_sensitive_file(path: Path) -> bool:
