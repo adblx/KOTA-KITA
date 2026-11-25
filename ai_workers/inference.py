@@ -1,4 +1,4 @@
-"""Ordered free-provider inference with one attempt per provider."""
+"""Ordered free-model inference across three independent providers."""
 from __future__ import annotations
 
 import asyncio
@@ -18,21 +18,21 @@ class InferenceUnavailable(RuntimeError):
         self.failures = failures or []
 
 
-# Order is a project decision: Gemini primary, then seven free alternatives.
+# Keep these exact model IDs pinned to the providers' documented free access.
+FREE_MODELS = {
+    "Google Gemini": {"gemini-3.8-flash"},
+    "Groq": {"openai/gpt-oss-120b"},
+    "Cloudflare Workers AI": {"@cf/google/gemma-4-26b-a4b-it"},
+}
 FALLBACK_PROVIDERS = (
     ("Groq", "GROQ"),
-    ("Mistral AI", "MISTRAL"),
     ("Cloudflare Workers AI", "CLOUDFLARE"),
-    ("OpenRouter", "OPENROUTER"),
-    ("Cohere", "COHERE"),
-    ("SambaNova", "SAMBANOVA"),
-    ("NVIDIA NIM", "NVIDIA"),
 )
 FALLBACK_DELAY_SECONDS = 10
 
 
 class InferenceClient:
-    """Try each configured provider once, in the approved order."""
+    """Try each free provider once, in the approved order."""
 
     def __init__(self, base_url=None, api_key=None, model=None, timeout=None):
         self.primary = {
@@ -67,9 +67,14 @@ class InferenceClient:
         return providers
 
     async def _request(self, provider, system, user, max_tokens, json_mode):
-        if not provider["base_url"] or not provider["model"] or not provider["api_key"]:
+        allowed_models = FREE_MODELS.get(provider["name"], set())
+        if provider["model"] not in allowed_models:
+            raise RuntimeError(
+                f"Model {provider['model']!r} tidak ada dalam daftar model gratis yang disetujui."
+            )
+        if not provider["base_url"] or not provider["api_key"]:
             missing = [
-                key for key in ("base_url", "api_key", "model")
+                key for key in ("base_url", "api_key")
                 if not provider[key]
             ]
             raise RuntimeError("Konfigurasi belum lengkap: " + ", ".join(missing))
@@ -168,7 +173,7 @@ class InferenceClient:
                 failures.append({
                     "provider": provider["name"],
                     "reason": "Konfigurasi belum lengkap: " + ", ".join(missing),
-                    "remedy": "Isi BASE_URL, API_KEY, dan MODEL provider ini di .env.",
+                    "remedy": "Isi API key dan model yang disetujui di .env.",
                 })
                 continue
             if attempted:
@@ -195,8 +200,8 @@ class InferenceClient:
                     "provider": provider["name"],
                     "reason": str(exc)[:700],
                     "remedy": (
-                        "Periksa endpoint HTTPS, API key, nama model, kuota gratis, "
-                        "dan status layanan provider."
+                        "Periksa endpoint HTTPS, API key, model gratis yang dipatok, "
+                        "kuota Free Tier, dan status layanan provider."
                     ),
                 }
                 failures.append(failure)
@@ -210,6 +215,6 @@ class InferenceClient:
             f"{item['provider']}: {item['reason']}" for item in failures
         )
         raise InferenceUnavailable(
-            "Semua 8 provider inference gagal. Audit AI harus dihentikan. " + summary,
+            "Semua 3 model inference gagal. Audit AI harus dihentikan. " + summary,
             failures=failures,
         )
