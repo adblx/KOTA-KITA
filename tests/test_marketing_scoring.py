@@ -1,5 +1,6 @@
 import unittest
 
+from ai_workers.cog import AIWorkerCog
 from bot.marketing import MIN_PROPOSAL_SCORE, score_candidate
 
 
@@ -28,6 +29,34 @@ class MarketingScoringTests(unittest.TestCase):
         score, valid = score_candidate({"skor": {"bukti": 30}})
         self.assertFalse(valid)
         self.assertEqual(score, 0)
+
+    def test_manager_only_receives_candidates_at_or_above_threshold(self):
+        report = {
+            "recommendations": [{
+                "action": "Raw observation must not become a proposal",
+            }],
+            "ai_analysis": {
+                "prioritas_tindakan": [
+                    {
+                        "tindakan": "Candidate below threshold",
+                        "skor_total": 74,
+                        "layak_diajukan": False,
+                    },
+                    {
+                        "tindakan": "Candidate at threshold",
+                        "skor_total": 75,
+                        "layak_diajukan": True,
+                    },
+                    {
+                        "tindakan": "Candidate missing score",
+                        "layak_diajukan": True,
+                    },
+                ],
+            },
+        }
+        items = AIWorkerCog.get_marketing_original_proposal_items(report)
+        self.assertEqual([item["proposal"] for item in items], ["Candidate at threshold"])
+        self.assertEqual(items[0]["score"], 75)
 
     def test_rejects_boolean_scores(self):
         score, valid = score_candidate({"skor": {

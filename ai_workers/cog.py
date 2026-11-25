@@ -1377,20 +1377,20 @@ ATURAN KEPUTUSAN:
     skor tidak valid, atau skor di bawah 75 sebagai usulan Marketing.
 15. Maksimal satu proposal. Pilih tindakan baru paling sederhana yang sesuai data,
     berbeda dari riwayat, dan masuk dalam batas kemampuan di atas.
-15. Jika usulan berupa polling dengan pilihan jawaban tetap, pertahankan sebagai
+16. Jika usulan berupa polling dengan pilihan jawaban tetap, pertahankan sebagai
     NATIVE_POLL dan jangan mengubahnya menjadi instruksi memberi reaksi/komentar.
     Jika usulan meminta jawaban bebas melalui komentar, gunakan TEXT_PUBLICATION.
-16. Prioritas LOW tetap BOLEH dan dapat menghasilkan proposal. Jika ada eksperimen
+17. Prioritas LOW tetap BOLEH dan dapat menghasilkan proposal. Jika ada eksperimen
     baru yang feasible, jelas, terukur secara agregat, dan risikonya rendah,
     ajukan proposal LOW agar Owner yang memutuskan.
-17. Gunakan NONE hanya bila tidak ada tindakan yang sekaligus feasible, relevan,
+18. Gunakan NONE hanya bila tidak ada tindakan yang sekaligus feasible, relevan,
     dan cukup berbeda dari tindakan terdahulu. Jangan mengisi proposal kosong
     sambil menetapkan LOW/MEDIUM/HIGH.
-18. Manager tidak dapat memverifikasi izin efektif Bot Marketing karena botnya
+19. Manager tidak dapat memverifikasi izin efektif Bot Marketing karena botnya
     terpisah. Untuk pesan teks, market destination harus menunjukkan View Channel
     dan Send Messages = YA. Untuk NATIVE_POLL, Marketing juga wajib memverifikasi
     Send Polls = YA sebelum mengirim; jika tidak, publikasi dibatalkan.
-19. Jangan menyatakan tindakan sudah disetujui atau sudah dilaksanakan.
+20. Jangan menyatakan tindakan sudah disetujui atau sudah dilaksanakan.
 
 Jika membuat proposal, jelaskan tujuan, bukti, konsep konten satu pesan,
 perbedaan dari strategi terdahulu, batas izin, metrik agregat yang akan diamati,

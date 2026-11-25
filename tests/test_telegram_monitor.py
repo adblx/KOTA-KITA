@@ -123,8 +123,6 @@ class HealthcheckHeartbeatTests(unittest.TestCase):
             self.assertEqual(heartbeat_interval(), 60)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TelegramUpdateProcessingTests(unittest.IsolatedAsyncioTestCase):
@@ -161,3 +159,7 @@ class TelegramUpdateProcessingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(monitor.offset, 41)
             self.assertEqual(monitor.store.get_offset(), 41)
             monitor.handle_update.assert_awaited_once()
+
+
+if __name__ == "__main__":
+    unittest.main()
