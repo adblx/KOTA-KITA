@@ -99,7 +99,6 @@ async def on_command_error(ctx, error):
         "[CAMAT COMMAND ERROR] Command=%s | ErrorType=%s",
         command_name,
         type(error).__name__,
-        exc_info=(type(error), error, error.__traceback__)
     )
 
 
