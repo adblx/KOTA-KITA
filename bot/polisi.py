@@ -57,7 +57,7 @@ try:
     user_violations, pending_punishments = polisi_storage.load_state(
         POLISI_DB_PATH, VIOLATIONS_FILE, PENDING_FILE
     )
-except (OSError, ValueError, json.JSONDecodeError) as exc:
+except Exception as exc:
     raise RuntimeError(
         "Data Pak Polisi gagal dimuat/migrasi; bot dihentikan agar data tidak hilang."
     ) from exc
