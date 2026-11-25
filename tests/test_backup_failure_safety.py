@@ -1,2 +1,74 @@
-"""Backup failure-path safety tests."""
-\nclass BackupFailureSafetyTests(unittest.TestCase):\n    pass\n
+"""Failure-path safety tests for encrypted backups."""
+import sqlite3
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import pytest
+from cryptography.fernet import Fernet
+
+from ai_workers import backup_job
+from ai_workers.storage import encrypt_file_streaming
+
+
+def test_encryption_interruption_keeps_plaintext_source_and_removes_partial_output():
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        source = root / "backup.zip"
+        source.write_bytes(b"backup payload")
+
+        with patch("ai_workers.storage.os.fsync", side_effect=OSError("interrupted")):
+            with pytest.raises(OSError, match="interrupted"):
+                encrypt_file_streaming(str(source), Fernet.generate_key().decode())
+
+        assert source.read_bytes() == b"backup payload"
+        assert not (root / "backup.zip.enc").exists()
+        assert list(root.glob("*.tmp")) == []
+
+
+def test_interrupted_backup_removes_snapshots_and_archive_and_preserves_databases():
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        data = root / "data"
+        data.mkdir()
+        sources = []
+        for name in ("ai_workers.sqlite3", "camat_exp.sqlite3", "polisi.sqlite3"):
+            path = data / name
+            with sqlite3.connect(path) as conn:
+                conn.execute("CREATE TABLE sample (value TEXT)")
+                conn.execute("INSERT INTO sample VALUES ('original')")
+            sources.append(path)
+
+        real_snapshot = backup_job.snapshot_sqlite
+        calls = 0
+
+        def fail_on_second_snapshot(db_path, output_dir, label):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("simulated interruption")
+            return real_snapshot(db_path, output_dir, label)
+
+        with patch.multiple(
+            backup_job.config,
+            PROJECT_ROOT=root,
+            DB_PATH="data/ai_workers.sqlite3",
+            CAMAT_EXP_DB_PATH="data/camat_exp.sqlite3",
+            POLISI_DB_PATH="data/polisi.sqlite3",
+            TELEGRAM_MONITOR_DB_PATH="data/telegram_monitor.sqlite3",
+            BACKUP_DIR="backups",
+            REPORTS_DIR="reports",
+            BACKUP_ENCRYPTION_KEY=Fernet.generate_key().decode(),
+            DRIVE_ENABLED=False,
+        ):
+            with patch.object(
+                backup_job, "snapshot_sqlite", side_effect=fail_on_second_snapshot
+            ):
+                with pytest.raises(OSError, match="simulated interruption"):
+                    backup_job._run_backup()
+
+        assert list((root / "backups").iterdir()) == []
+        for path in sources:
+            with sqlite3.connect(path) as conn:
+                assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                assert conn.execute("SELECT value FROM sample").fetchone()[0] == "original"
