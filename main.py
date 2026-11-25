@@ -8,8 +8,6 @@ from pathlib import Path
 import discord
 from dotenv import load_dotenv
 
-from ai_workers.backup_job import create_and_upload_backup
-from ai_workers.healthchecks import heartbeat_loop
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env", override=False)
@@ -50,6 +48,9 @@ async def backup_loop() -> None:
     await asyncio.sleep(BACKUP_INITIAL_DELAY_SECONDS)
     while True:
         try:
+            # Backup is optional: its imports/configuration must never block bot startup.
+            from ai_workers.backup_job import create_and_upload_backup
+
             result = await create_and_upload_backup()
             logging.info(
                 "Backup KOTA KITA berhasil: file=%s database=%s drive_upload=%s",
@@ -67,6 +68,18 @@ async def backup_loop() -> None:
             )
             delay = BACKUP_RETRY_SECONDS
         await asyncio.sleep(delay)
+
+
+async def run_heartbeat(label: str, client) -> None:
+    """Keep optional monitoring failures outside the bot lifecycle."""
+    try:
+        from ai_workers.healthchecks import heartbeat_loop
+
+        await heartbeat_loop(label, client)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logging.exception("Healthchecks gagal untuk %s; bot tetap berjalan.", label)
 
 
 def create_bot(label: str, restarting: bool = False):
@@ -163,7 +176,7 @@ async def supervise_bot(label: str) -> None:
         ACTIVE_CLIENTS[label] = client
         started_at = loop.time()
         heartbeat_task = asyncio.create_task(
-            heartbeat_loop(label, client),
+            run_heartbeat(label, client),
             name=f"healthcheck:{label}",
         )
 
@@ -229,8 +242,11 @@ async def supervise_bot(label: str) -> None:
         restarting = True
 
 
-async def guarded_supervisor(label: str) -> None:
-    """Prevent an unexpected supervisor exception from stopping the process."""
+async def guarded_supervisor(
+    label: str,
+    shutdown_event: asyncio.Event | None = None,
+) -> None:
+    """Keep one bot's supervisor alive without coupling it to other bots."""
     while True:
         try:
             await supervise_bot(label)
@@ -239,19 +255,45 @@ async def guarded_supervisor(label: str) -> None:
                 label,
             )
         except asyncio.CancelledError:
-            raise
+            if shutdown_event is None or shutdown_event.is_set():
+                raise
+            logging.warning(
+                "Supervisor %s dibatalkan di luar shutdown aplikasi; "
+                "hanya bot ini yang akan dipulihkan.",
+                label,
+            )
         except Exception:
             logging.exception(
                 "Supervisor %s mengalami kesalahan tak terduga; "
                 "akan dijalankan ulang.",
                 label,
             )
-        await asyncio.sleep(30)
+
+        if shutdown_event is not None and shutdown_event.is_set():
+            return
+
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            if shutdown_event is None or shutdown_event.is_set():
+                raise
+            logging.warning(
+                "Masa tunggu supervisor %s dibatalkan; mencoba ulang lokal.",
+                label,
+            )
+
+        if shutdown_event is not None and shutdown_event.is_set():
+            return
+
 
 async def main() -> None:
     labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
+    shutdown_event = asyncio.Event()
     tasks = [
-        asyncio.create_task(guarded_supervisor(label), name=f"supervisor:{label}")
+        asyncio.create_task(
+            guarded_supervisor(label, shutdown_event),
+            name=f"supervisor:{label}",
+        )
         for label in labels
     ]
     backup_task = asyncio.create_task(backup_loop(), name="daily-backup")
@@ -259,6 +301,7 @@ async def main() -> None:
     try:
         await asyncio.gather(*tasks)
     finally:
+        shutdown_event.set()
         for task in (*tasks, backup_task):
             if not task.done():
                 task.cancel()
