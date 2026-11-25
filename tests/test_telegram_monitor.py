@@ -47,10 +47,11 @@ class TelegramMonitorTests(unittest.TestCase):
 
 
 class HealthchecksApiMatchingTests(unittest.IsolatedAsyncioTestCase):
-    async def test_matches_healthchecks_by_ping_uuid_and_expected_name(self):
+    async def test_ignores_ambiguous_healthchecks_names(self):
         with TemporaryDirectory() as temp:
             settings = {
                 "db_path": Path(temp) / "monitor.sqlite3",
+                "api_key": "read-only-key",
                 "checks": {"Pak Polisi": "Polisi Check", "Pak Camat": "Camat Check"},
             }
             monitor = TelegramMonitor(settings)
