@@ -82,6 +82,27 @@ def encrypt_file(path: str, key: str) -> str:
     return str(dest)
 
 
+def is_sensitive_file(path: Path) -> bool:
+    """Conservatively exclude common credential, key, and hidden files."""
+    name = path.name.casefold()
+    suffix = path.suffix.casefold()
+    sensitive_names = {
+        "token", "tokens", "secret", "secrets", "credentials",
+        "credentials.json", "id_rsa", "id_ed25519", "authorized_keys",
+    }
+    sensitive_suffixes = {
+        ".key", ".pem", ".p12", ".pfx", ".ppk", ".jks",
+        ".keystore", ".der", ".crt", ".cer",
+    }
+    return (
+        name.startswith(".")
+        or name in sensitive_names
+        or any(part in name for part in ("secret", "credential", "private_key"))
+        or name.startswith("id_rsa")
+        or name.startswith("id_ed25519")
+        or suffix in sensitive_suffixes
+    )
+
 def make_report_archive(
     reports_dir: str, output_dir: str, label: str = "reports"
 ) -> Optional[str]:
@@ -92,12 +113,7 @@ def make_report_archive(
         path for path in root.rglob("*")
         if path.is_file() and not path.is_symlink()
     ]
-    files = [
-        path for path in files
-        if path.name.lower() not in {
-            ".env", "token", "secrets.json", "credentials.json"
-        } and path.suffix.lower() not in {".key", ".pem"}
-    ]
+    files = [path for path in files if not is_sensitive_file(path)]
     if not files:
         return None
 
