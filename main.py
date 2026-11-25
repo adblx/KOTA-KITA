@@ -8,6 +8,8 @@ from pathlib import Path
 import discord
 from dotenv import load_dotenv
 
+from ai_workers.healthchecks import heartbeat_loop
+
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env", override=False)
 
@@ -109,6 +111,10 @@ async def supervise_bot(label: str) -> None:
         ACTIVE_TOKENS[label] = token
         ACTIVE_CLIENTS[label] = client
         started_at = loop.time()
+        heartbeat_task = asyncio.create_task(
+            heartbeat_loop(label, client),
+            name=f"healthcheck:{label}",
+        )
 
         async def trace_command_error(ctx, error):
             command_name = (
@@ -143,6 +149,8 @@ async def supervise_bot(label: str) -> None:
         except Exception:
             logging.exception("%s mengalami kegagalan; hanya bot ini yang di-restart.", label)
         finally:
+            heartbeat_task.cancel()
+            await asyncio.gather(heartbeat_task, return_exceptions=True)
             try:
                 await close_bot(label, client, module)
             finally:
