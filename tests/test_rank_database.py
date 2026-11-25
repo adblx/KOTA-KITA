@@ -35,6 +35,7 @@ class RankDatabaseTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "exp.sqlite3"
             with patch.object(rank, "EXP_DB", path):
+                rank.init_exp_database()
                 from ai_workers import camat_ktp
                 camat_ktp.init_ktp_database()
                 camat_ktp.save_ktp_profile(
