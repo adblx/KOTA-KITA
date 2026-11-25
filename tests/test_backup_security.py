@@ -142,12 +142,12 @@ class BackupSecurityTests(unittest.TestCase):
                 self.assertIn("state/violations.json", names)
                 self.assertIn("state/pending_punishments.json", names)
                 self.assertIn("reports/daily.txt", names)
-                self.assertTrue(manifest["reports_included"])
                 self.assertNotIn("reports/external.txt", names)
                 self.assertNotIn("reports/service-account.json", names)
                 self.assertNotIn("reports/client.p12", names)
                 self.assertNotIn("reports/.env.production", names)
                 manifest = json.loads(bundle.read("manifest.json"))
+                self.assertTrue(manifest["reports_included"])
                 self.assertEqual(
                     set(manifest["databases"]),
                     {"ai_workers", "camat_exp", "polisi", "telegram_monitor"},
