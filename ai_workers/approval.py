@@ -1,4 +1,5 @@
 from __future__ import annotations
+import re
 import discord
 from typing import Awaitable, Callable
 from .database import Database
@@ -162,7 +163,20 @@ async def submit_approval(bot: discord.Client, db: Database, settings: Settings,
     task_id, approval_id = db.create_approval_task(title=title, description=description, worker=worker,
         requested_by=requested_by, ttl_hours=settings.approval_ttl_hours, parent_task_id=parent_task_id)
     row = db.get_approval(approval_id)
-    embed = discord.Embed(title=f"Pengajuan AI: {title}", description=description[:4000], color=discord.Color.orange())
+    display_description = re.sub(
+        r"(?m)^DELIVERABLE_TYPE=(NATIVE_POLL|TEXT_PUBLICATION)$",
+        lambda match: (
+            "Format publikasi: Discord Poll asli"
+            if match.group(1) == "NATIVE_POLL"
+            else "Format publikasi: Pesan teks"
+        ),
+        description,
+    )
+    embed = discord.Embed(
+        title=f"Pengajuan AI: {title}",
+        description=display_description[:4000],
+        color=discord.Color.orange(),
+    )
     embed.add_field(name="Worker", value=worker[:256], inline=True)
     embed.add_field(name="Task ID", value=task_id, inline=True)
     embed.add_field(name="Approval ID", value=approval_id, inline=False)
