@@ -106,18 +106,18 @@ def _create_backup() -> dict:
                 bundle.write(snapshot, f"databases/{label}.sqlite3")
 
             for state_file in state_candidates:
-                    try:
-                        state = json.loads(state_file.read_text(encoding="utf-8"))
-                        if state_file.name == "violations.json":
-                            _validate_violations(state)
-                        else:
-                            _validate_pending(state)
-                    except (OSError, UnicodeError, ValueError) as exc:
-                        raise ValueError(
-                            f"Cannot back up invalid legacy state file: {state_file.name}"
-                        ) from exc
-                    bundle.write(state_file, f"state/{state_file.name}")
-                    included_state.append(state_file.name)
+                try:
+                    state = json.loads(state_file.read_text(encoding="utf-8"))
+                    if state_file.name == "violations.json":
+                        _validate_violations(state)
+                    else:
+                        _validate_pending(state)
+                except (OSError, UnicodeError, ValueError) as exc:
+                    raise ValueError(
+                        f"Cannot back up invalid legacy state file: {state_file.name}"
+                    ) from exc
+                bundle.write(state_file, f"state/{state_file.name}")
+                included_state.append(state_file.name)
 
             for report in report_files:
                 relative_report = report.relative_to(reports_dir)
