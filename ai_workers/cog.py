@@ -1031,7 +1031,7 @@ class AIWorkerCog(commands.Cog):
                 "⚠️ **Manager gagal memproses laporan Marketing**\n"
                 f"Server ID: `{guild_id}`\n"
                 f"Report ID: `{report_id}`\n"
-                f"Detail: `{str(error)[:700]}`\n"
+                "Detail: periksa log internal AI Manager. Detail error tidak dikirim lewat DM.\n"
                 "Laporan belum dinyatakan selesai. Sistem akan mencoba ulang setelah jeda."
             )
         except Exception:
