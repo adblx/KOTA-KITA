@@ -1962,6 +1962,11 @@ def create_marketing_bot():
         if isinstance(error, commands.CommandNotFound):
             return
 
-        raise error
+        command_name = ctx.command.qualified_name if ctx.command else "unknown"
+        logging.error(
+            "[MARKETING COMMAND ERROR] Command=%s | ErrorType=%s",
+            command_name,
+            type(error).__name__,
+        )
 
     return bot, token
