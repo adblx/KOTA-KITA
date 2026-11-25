@@ -65,17 +65,22 @@ def connect_live_clients(label: str, client) -> None:
 async def close_bot(label: str, client, module) -> None:
     shutdown = getattr(module, "shutdown", None)
 
-    if shutdown is not None:
-        try:
-            await shutdown()
-        except Exception:
-            logging.exception("Shutdown khusus %s gagal.", label)
-
-    if not client.is_closed():
-        try:
-            await client.close()
-        except Exception:
-            logging.exception("Gagal menutup client %s.", label)
+    try:
+        if shutdown is not None:
+            try:
+                await shutdown()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logging.exception("Shutdown khusus %s gagal.", label)
+    finally:
+        if not client.is_closed():
+            try:
+                await client.close()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logging.exception("Gagal menutup client %s.", label)
 
 
 async def supervise_bot(label: str) -> None:
@@ -139,14 +144,17 @@ async def supervise_bot(label: str) -> None:
         except Exception:
             logging.exception("%s mengalami kegagalan; hanya bot ini yang di-restart.", label)
         finally:
-            await close_bot(label, client, module)
-            if ACTIVE_CLIENTS.get(label) is client:
-                ACTIVE_CLIENTS.pop(label, None)
-            ACTIVE_TOKENS.pop(label, None)
-            if label == "AI Marketing":
-                manager = ACTIVE_CLIENTS.get("AI Manager")
-                if manager is not None and getattr(manager, "marketing_bot", None) is client:
-                    manager.marketing_bot = None
+            try:
+                await close_bot(label, client, module)
+            finally:
+                if ACTIVE_CLIENTS.get(label) is client:
+                    ACTIVE_CLIENTS.pop(label, None)
+                if ACTIVE_TOKENS.get(label) == token:
+                    ACTIVE_TOKENS.pop(label, None)
+                if label == "AI Marketing":
+                    manager = ACTIVE_CLIENTS.get("AI Manager")
+                    if manager is not None and getattr(manager, "marketing_bot", None) is client:
+                        manager.marketing_bot = None
 
         if loop.time() - started_at >= 300:
             attempt = 0
