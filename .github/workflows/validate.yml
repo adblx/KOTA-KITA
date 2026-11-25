@@ -76,6 +76,62 @@ jobs:
                       add_path(bundle, path)
           PY
 
+      - name: Inspect legacy Bot.zip without exposing secrets
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          archive_path = Path("Bot.zip")
+          if not archive_path.is_file():
+              print("Legacy Bot.zip: absent")
+              raise SystemExit(0)
+
+          secret_keys = {
+              "POLISI_TOKEN", "CAMAT_TOKEN", "MANAGER_DISCORD_BOT_TOKEN",
+              "MARKETING_DISCORD_BOT_TOKEN", "INFERENCE_API_KEY",
+              "AI_BACKUP_ENCRYPTION_KEY", "GOOGLE_OAUTH_CLIENT_SECRET",
+              "GOOGLE_OAUTH_REFRESH_TOKEN", "TELEGRAM_BOT_TOKEN",
+          }
+          token_patterns = (
+              re.compile(r"AIza[0-9A-Za-z_-]{20,}"),
+              re.compile(r"(?<![A-Za-z0-9])[MN][A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{20,}"),
+          )
+          with ZipFile(archive_path) as archive:
+              names = archive.namelist()
+              sensitive_paths = [
+                  name for name in names
+                  if Path(name).name.lower() in {
+                      ".env", "env", "credentials.json", "token.json",
+                      "client_secret.json", "service_account.json",
+                  }
+                  or Path(name).suffix.lower() in {".sqlite", ".sqlite3", ".db"}
+              ]
+              nonempty_keys = set()
+              token_like_paths = set()
+              for info in archive.infolist():
+                  if info.is_dir() or info.file_size > 2_000_000:
+                      continue
+                  try:
+                      content = archive.read(info).decode("utf-8")
+                  except (UnicodeDecodeError, OSError, RuntimeError):
+                      continue
+                  for line in content.splitlines():
+                      line = line.strip()
+                      if not line or line.startswith("#") or "=" not in line:
+                          continue
+                      key, value = line.split("=", 1)
+                      if key.strip() in secret_keys and value.strip():
+                          nonempty_keys.add(key.strip())
+                  if any(pattern.search(content) for pattern in token_patterns):
+                      token_like_paths.add(info.filename)
+              print("Legacy archive entries:", len(names))
+              print("Sensitive file paths:", sorted(sensitive_paths))
+              print("Credential variable names with non-empty values:", sorted(nonempty_keys))
+              print("Files containing token-like patterns:", sorted(token_like_paths))
+          PY
+
       - name: Upload runtime packages
         uses: actions/upload-artifact@v4
         with:
