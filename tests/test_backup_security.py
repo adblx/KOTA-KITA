@@ -38,6 +38,13 @@ class BackupSecurityTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(is_sensitive_file(Path(name)))
 
+        for name in (
+            "reports/credentials/export.txt",
+            "reports/private-keys/archive.txt",
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(is_sensitive_file(Path(name)))
+
     def test_missing_key_never_returns_plaintext_path(self):
         with TemporaryDirectory() as temp:
             source = Path(temp) / "backup.sqlite3"
