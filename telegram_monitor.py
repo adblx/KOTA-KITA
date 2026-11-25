@@ -270,16 +270,25 @@ class TelegramMonitor:
         checks = await self.fetch_checks()
         for name in self.settings["checks"]:
             item = checks.get(name)
+            previous = await asyncio.to_thread(self.store.get_status, name)
+            old_status = previous["status"] if previous else None
+
             if item is None:
-                logging.error("Healthchecks check tidak ditemukan: %s", name)
+                status, last_ping = "unknown", None
+                if old_status != status:
+                    logging.error("Healthchecks check tidak ditemukan atau namanya ambigu: %s", name)
+                    await self.send_alert(
+                        f"⚠️ CHECK TIDAK TERSEDIA: {name}\n"
+                        "Check tidak ditemukan atau namanya tidak unik di Healthchecks.io. "
+                        "Status bot tidak dapat dipastikan."
+                    )
+                await asyncio.to_thread(self.store.update_status, name, status, last_ping)
                 continue
 
             status = str(item.get("status", "unknown")).lower()
             if status not in {"up", "down", "grace", "paused", "new"}:
                 status = "unknown"
             last_ping = item.get("last_ping")
-            previous = await asyncio.to_thread(self.store.get_status, name)
-            old_status = previous["status"] if previous else None
             if old_status != status:
                 if status == "down":
                     await self.send_alert(f"🔴 DOWN: {name}\nHealthchecks.io mendeteksi bot tidak mengirim heartbeat.")
@@ -287,6 +296,11 @@ class TelegramMonitor:
                     await self.send_alert(f"🟠 TERLAMBAT: {name}\nBot belum mengirim heartbeat; masih dalam grace period.")
                 elif status == "up" and old_status in {"down", "grace"}:
                     await self.send_alert(f"🟢 RECOVERED: {name}\nHeartbeat bot kembali normal.")
+                elif status == "up" and old_status == "unknown":
+                    await self.send_alert(
+                        f"🟢 CHECK KEMBALI TERDETEKSI: {name}\n"
+                        "Check Healthchecks.io sudah ditemukan kembali dan heartbeat berstatus UP."
+                    )
             # Save only after the alert succeeds, so transient Telegram failures retry.
             await asyncio.to_thread(self.store.update_status, name, status, last_ping)
 
