@@ -11,3 +11,16 @@ venv/
 __pycache__/
 *.py[cod]
 .vscode/
+
+# Runtime state and database sidecars
+data/
+!data/.gitkeep
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite-wal
+*.sqlite-shm
+*.db-wal
+*.db-shm
+pending_punishments.json
+violations.json
+Bot.zip
