@@ -148,6 +148,47 @@ class BackupSecurityTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 backup_job.restore_backup(str(encrypted_path), str(restored), key)
 
+    def test_drive_failure_keeps_local_encrypted_backup_and_applies_retention(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            data = root / "data"
+            data.mkdir()
+            (root / "reports").mkdir()
+            for name in ("ai_workers.sqlite3", "camat_exp.sqlite3", "polisi.sqlite3"):
+                with sqlite3.connect(data / name) as conn:
+                    conn.execute("CREATE TABLE sample (value TEXT)")
+                    conn.execute("INSERT INTO sample VALUES ('preserved')")
+            backups = root / "backups"
+            backups.mkdir()
+            for index in range(3):
+                old = backups / f"kota-kita-full-old-{index}.zip.enc"
+                old.write_bytes(b"old encrypted backup")
+                os.utime(old, (index + 1, index + 1))
+
+            key = Fernet.generate_key().decode()
+            with patch.multiple(
+                backup_job.config,
+                PROJECT_ROOT=root,
+                DB_PATH="data/ai_workers.sqlite3",
+                CAMAT_EXP_DB_PATH="data/camat_exp.sqlite3",
+                POLISI_DB_PATH="data/polisi.sqlite3",
+                TELEGRAM_MONITOR_DB_PATH="data/telegram_monitor.sqlite3",
+                BACKUP_DIR="backups",
+                REPORTS_DIR="reports",
+                BACKUP_ENCRYPTION_KEY=key,
+                DRIVE_ENABLED=True,
+            ):
+                with patch.object(
+                    backup_job, "upload_file", side_effect=RuntimeError("Drive unavailable")
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "Drive unavailable"):
+                        backup_job._run_backup()
+
+            remaining = list(backups.glob("kota-kita-full-*.zip.enc"))
+            self.assertEqual(len(remaining), 3)
+            newest = max(remaining, key=lambda path: path.stat().st_mtime)
+            Fernet(key.encode()).decrypt(newest.read_bytes())
+
     def test_restore_rejects_path_traversal_without_writing_outside_staging(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
