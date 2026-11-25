@@ -1,4 +1,3 @@
-import asyncio
 import json
 import os
 import unittest
@@ -19,10 +18,9 @@ OPENAI_SUCCESS = json.dumps({
 
 
 class FakeResponse:
-    def __init__(self, status, body, headers=None):
+    def __init__(self, status, body):
         self.status = status
         self._body = body
-        self.headers = headers or {}
 
     async def text(self):
         return self._body
@@ -52,8 +50,8 @@ class FakeSession:
     def post(self, url, headers=None, json=None):
         self.transport.urls.append(url)
         self.transport.payloads.append(json)
-        status, body, response_headers = self.transport.responses.pop(0)
-        return FakeResponseContext(FakeResponse(status, body, response_headers))
+        status, body = self.transport.responses.pop(0)
+        return FakeResponseContext(FakeResponse(status, body))
 
 
 class FakeTransport:
@@ -71,28 +69,27 @@ class InferenceClientTests(unittest.IsolatedAsyncioTestCase):
         return InferenceClient(
             base_url="https://generativelanguage.googleapis.com/v1beta",
             api_key="primary-test-key",
-            model="gemini-test",
+            model="gemini-3.8-flash",
             timeout=2,
         )
 
-    def empty_fallback_env(self):
-        values = {}
-        for prefix in (
-            "GROQ", "MISTRAL", "CLOUDFLARE", "OPENROUTER",
-            "COHERE", "SAMBANOVA", "NVIDIA",
-        ):
-            values[f"{prefix}_BASE_URL"] = ""
-            values[f"{prefix}_API_KEY"] = ""
-            values[f"{prefix}_MODEL"] = ""
-        values["CLOUDFLARE_ACCOUNT_ID"] = ""
-        return values
+    def fallback_env(self):
+        return {
+            "GROQ_BASE_URL": "https://api.groq.com/openai/v1",
+            "GROQ_API_KEY": "groq-test-key",
+            "GROQ_MODEL": "openai/gpt-oss-120b",
+            "CLOUDFLARE_ACCOUNT_ID": "test-account",
+            "CLOUDFLARE_BASE_URL": "",
+            "CLOUDFLARE_API_KEY": "cloudflare-test-key",
+            "CLOUDFLARE_MODEL": "@cf/google/gemma-4-26b-a4b-it",
+        }
 
     async def test_primary_success_does_not_attempt_fallback(self):
-        transport = FakeTransport([(200, GEMINI_SUCCESS, {})])
+        transport = FakeTransport([(200, GEMINI_SUCCESS)])
         client = self.primary()
         with (
             patch("ai_workers.inference.aiohttp.ClientSession", side_effect=transport.client_session),
-            patch.dict(os.environ, self.empty_fallback_env(), clear=False),
+            patch.dict(os.environ, self.fallback_env(), clear=False),
         ):
             result = await client.chat("system", "user")
 
@@ -100,18 +97,41 @@ class InferenceClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.last_provider, "Google Gemini")
         self.assertEqual(len(transport.urls), 1)
 
-    async def test_fallback_waits_ten_seconds_and_reports_provider(self):
+    async def test_fallbacks_are_sequential_with_ten_second_delay(self):
         transport = FakeTransport([
-            (503, '{"error":{"message":"quota"}}', {}),
-            (200, OPENAI_SUCCESS, {}),
+            (503, '{"error":{"message":"quota"}}'),
+            (503, '{"error":{"message":"busy"}}'),
+            (200, OPENAI_SUCCESS),
         ])
         client = self.primary()
-        env = self.empty_fallback_env()
-        env.update({
-            "GROQ_BASE_URL": "https://api.groq.com/openai/v1",
-            "GROQ_API_KEY": "groq-test-key",
-            "GROQ_MODEL": "test-free-model",
-        })
+        sleeper = AsyncMock()
+        with (
+            patch("ai_workers.inference.aiohttp.ClientSession", side_effect=transport.client_session),
+            patch.dict(os.environ, self.fallback_env(), clear=False),
+            patch("ai_workers.inference.asyncio.sleep", new=sleeper),
+        ):
+            result = await client.chat("system", "user")
+
+        self.assertEqual(result, '{"fallback": true}')
+        self.assertEqual(client.last_provider, "Cloudflare Workers AI")
+        self.assertEqual([f["provider"] for f in client.last_failures], [
+            "Google Gemini", "Groq",
+        ])
+        self.assertEqual(sleeper.await_args_list, [unittest.mock.call(10), unittest.mock.call(10)])
+        self.assertEqual(len(transport.urls), 3)
+        self.assertTrue(transport.urls[1].endswith("/chat/completions"))
+        self.assertTrue(transport.urls[2].endswith("/chat/completions"))
+        self.assertEqual(transport.payloads[1]["model"], "openai/gpt-oss-120b")
+        self.assertEqual(
+            transport.payloads[2]["model"],
+            "@cf/google/gemma-4-26b-a4b-it",
+        )
+
+    async def test_paid_or_unapproved_model_is_blocked_before_request(self):
+        transport = FakeTransport([])
+        client = self.primary()
+        env = self.fallback_env()
+        env["GROQ_MODEL"] = "some-paid-model"
         sleeper = AsyncMock()
         with (
             patch("ai_workers.inference.aiohttp.ClientSession", side_effect=transport.client_session),
@@ -121,27 +141,33 @@ class InferenceClientTests(unittest.IsolatedAsyncioTestCase):
             result = await client.chat("system", "user")
 
         self.assertEqual(result, '{"fallback": true}')
-        self.assertEqual(client.last_provider, "Groq")
-        self.assertEqual(len(client.last_failures), 1)
-        self.assertEqual(client.last_failures[0]["provider"], "Google Gemini")
-        sleeper.assert_awaited_once_with(10)
-        self.assertEqual(len(transport.urls), 2)
-        self.assertTrue(transport.urls[1].endswith("/chat/completions"))
+        self.assertEqual(client.last_provider, "Cloudflare Workers AI")
+        self.assertIn("tidak ada dalam daftar model gratis", client.last_failures[0]["reason"])
+        self.assertEqual(len(transport.urls), 1)
 
-    async def test_failed_provider_is_not_retried(self):
-        transport = FakeTransport([(503, '{"error":"busy"}', {})])
+    async def test_all_three_fail_without_retries(self):
+        transport = FakeTransport([
+            (503, '{"error":"busy"}'),
+            (503, '{"error":"busy"}'),
+            (503, '{"error":"busy"}'),
+        ])
         client = self.primary()
+        sleeper = AsyncMock()
         with (
             patch("ai_workers.inference.aiohttp.ClientSession", side_effect=transport.client_session),
-            patch.dict(os.environ, self.empty_fallback_env(), clear=False),
+            patch.dict(os.environ, self.fallback_env(), clear=False),
+            patch("ai_workers.inference.asyncio.sleep", new=sleeper),
         ):
             with self.assertRaises(InferenceUnavailable) as caught:
                 await client.chat("system", "user")
 
-        self.assertEqual(len(transport.urls), 1)
-        self.assertEqual(len(caught.exception.failures), 8)
-        self.assertEqual(caught.exception.failures[0]["provider"], "Google Gemini")
-        self.assertEqual(caught.exception.failures[-1]["provider"], "NVIDIA NIM")
+        self.assertEqual(len(transport.urls), 3)
+        self.assertEqual(len(caught.exception.failures), 3)
+        self.assertEqual(
+            [item["provider"] for item in caught.exception.failures],
+            ["Google Gemini", "Groq", "Cloudflare Workers AI"],
+        )
+        self.assertEqual(sleeper.await_count, 2)
 
 
 if __name__ == "__main__":
