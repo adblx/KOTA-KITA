@@ -344,11 +344,7 @@ class MarketingCog(commands.Cog):
         self.ai = InferenceClient()
 
         self._audit_locks = {}
-        self._last_audit_at = {}
-
-        self.audit_cooldown_seconds = env_int(
-            "MARKETING_AUDIT_COOLDOWN_SECONDS", 300, minimum=60
-        )
+        self.audit_max_age_seconds = 24 * 60 * 60
 
         self.excluded_channel_ids = {
             int(value.strip())
@@ -432,6 +428,12 @@ class MarketingCog(commands.Cog):
                     profile_text TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     updated_by TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS marketing_audit_runs (
+                    guild_id TEXT PRIMARY KEY,
+                    started_at TEXT NOT NULL,
+                    status TEXT NOT NULL
                 );
             """)
 
@@ -1158,20 +1160,36 @@ Skema JSON wajib:
 
         async with lock:
             now = datetime.now(timezone.utc)
-            last_run = self._last_audit_at.get(guild.id)
-
-            if last_run and (
-                now - last_run
-            ).total_seconds() < self.audit_cooldown_seconds:
-
-                cached = self.load_latest_report(guild.id)
-
-                if cached:
-                    logging.info(
-                        "Marketing audit dilewati karena cooldown: guild=%s",
-                        guild.id,
-                    )
-                    return cached
+            with self.connect() as con:
+                last_run = con.execute(
+                    "SELECT started_at, status FROM marketing_audit_runs WHERE guild_id = ?",
+                    (str(guild.id),),
+                ).fetchone()
+                if last_run:
+                    try:
+                        last_started = datetime.fromisoformat(last_run["started_at"])
+                    except (TypeError, ValueError):
+                        last_started = now - timedelta(days=2)
+                    if (now - last_started).total_seconds() < self.audit_max_age_seconds:
+                        cached = self.load_latest_report(guild.id)
+                        logging.info(
+                            "Marketing audit dilewati: batas satu audit per 24 jam; guild=%s status=%s",
+                            guild.id, last_run["status"],
+                        )
+                        return cached or {
+                            "guild_id": str(guild.id),
+                            "marketing_status_report": {
+                                "status": "AUDIT_COOLDOWN",
+                                "reason": "Audit sudah dimulai dalam 24 jam terakhir.",
+                            },
+                        }
+                con.execute(
+                    """INSERT INTO marketing_audit_runs(guild_id, started_at, status)
+                       VALUES (?, ?, 'RUNNING')
+                       ON CONFLICT(guild_id) DO UPDATE SET
+                         started_at=excluded.started_at, status='RUNNING'""",
+                    (str(guild.id), now.isoformat(timespec="seconds")),
+                )
 
             report = self.build_report(guild)
 
@@ -1181,7 +1199,8 @@ Skema JSON wajib:
                 )
 
                 report["ai_analysis"] = analysis
-                report["ai_analysis_method"] = "gemini"
+                report["ai_analysis_method"] = self.ai.last_provider or "unknown"
+                report["ai_provider_failures"] = self.ai.last_failures
                 if analysis.get("format") == "structured":
                     candidates = analysis.get("prioritas_tindakan", [])
                     eligible = [
@@ -1197,6 +1216,8 @@ Skema JSON wajib:
                         report["marketing_status_report"] = {
                             "status": "COMPLETED_NO_PROPOSAL",
                             "threshold": MIN_PROPOSAL_SCORE,
+                            "provider_failures": self.ai.last_failures,
+                            "successful_fallback": self.ai.last_provider,
                             "highest_score": int(highest.get("skor_total", 0)) if highest else None,
                             "reason": (
                                 "BELOW_THRESHOLD" if highest else
@@ -1213,14 +1234,21 @@ Skema JSON wajib:
                         }
 
                 logging.info(
-                    "Marketing audit analysis generated: guild=%s method=gemini",
-                    guild.id,
+                    "Marketing audit analysis generated: guild=%s provider=%s previous_failures=%s",
+                    guild.id, self.ai.last_provider, len(self.ai.last_failures),
                 )
 
-            except Exception:
-                logging.exception(
-                    "Gemini gagal menganalisis laporan Marketing."
-                )
+            except Exception as exc:
+                logging.exception("Semua jalur analisis AI Marketing gagal.")
+                failures = getattr(exc, "failures", [])
+                report["ai_provider_failures"] = failures
+                if failures:
+                    report["marketing_status_report"] = {
+                        "status": "AI_PROVIDER_FAILURE",
+                        "reason": "ALL_PROVIDERS_FAILED",
+                        "providers": failures,
+                        "explanation": "Audit AI dihentikan karena seluruh provider gagal. Tidak ada percobaan ulang pada hari yang sama.",
+                    }
 
                 report["ai_analysis"] = {
                     "format": "text",
@@ -1248,9 +1276,11 @@ Skema JSON wajib:
                     ),
                 )
 
-            self._last_audit_at[guild.id] = datetime.now(
-                timezone.utc
-            )
+            with self.connect() as con:
+                con.execute(
+                    "UPDATE marketing_audit_runs SET status = ? WHERE guild_id = ?",
+                    ("AI_FAILURE" if report.get("marketing_status_report", {}).get("status") == "AI_PROVIDER_FAILURE" else "COMPLETED", str(guild.id)),
+                )
 
             logging.info(
                 "Marketing audit saved for guild %s",
