@@ -158,6 +158,46 @@ class SupervisorLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(calls, 2)
 
+    async def test_one_cancelled_supervisor_does_not_cancel_the_other_three(self):
+        labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
+        shutdown_event = asyncio.Event()
+        started = {label: asyncio.Event() for label in labels}
+        polisi_retried = asyncio.Event()
+        calls = {label: 0 for label in labels}
+
+        async def fake_supervise(label):
+            calls[label] += 1
+            started[label].set()
+            if label == "Pak Polisi" and calls[label] == 1:
+                raise asyncio.CancelledError
+            if label == "Pak Polisi":
+                polisi_retried.set()
+            await shutdown_event.wait()
+
+        with (
+            patch("main.supervise_bot", side_effect=fake_supervise),
+            patch("main.asyncio.sleep", new=AsyncMock()),
+        ):
+            tasks = [
+                asyncio.create_task(
+                    main.guarded_supervisor(label, shutdown_event)
+                )
+                for label in labels
+            ]
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*(event.wait() for event in started.values())),
+                    timeout=2,
+                )
+                await asyncio.wait_for(polisi_retried.wait(), timeout=2)
+                self.assertTrue(all(not task.done() for task in tasks))
+                self.assertEqual(calls["Pak Camat"], 1)
+                self.assertEqual(calls["AI Manager"], 1)
+                self.assertEqual(calls["AI Marketing"], 1)
+            finally:
+                shutdown_event.set()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
     def test_retry_delay_is_bounded(self):
         self.assertEqual(main.retry_delay(0), 5)
         self.assertEqual(main.retry_delay(1), 10)
