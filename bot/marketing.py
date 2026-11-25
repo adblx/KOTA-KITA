@@ -1602,10 +1602,7 @@ Skema JSON wajib:
             try:
                 self.db.finish_task(
                     task_id,
-                    result=(
-                        "Gagal memublikasikan konten: "
-                        f"{type(exc).__name__}: {str(exc)[:300]}"
-                    ),
+                    result=f"Gagal memublikasikan konten: {type(exc).__name__}",
                     success=False,
                     worker="Marketing",
                 )
