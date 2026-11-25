@@ -1,6 +1,7 @@
 from pathlib import Path
 import io
 import json
+import os
 import sqlite3
 import zipfile
 from tempfile import TemporaryDirectory
@@ -9,7 +10,7 @@ from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 
-from ai_workers.storage import encrypt_file
+from ai_workers.storage import encrypt_file, prune_old_files, snapshot_sqlite
 from ai_workers import backup_job
 
 
@@ -30,21 +31,63 @@ class BackupSecurityTests(unittest.TestCase):
             self.assertTrue(encrypted.is_file())
             self.assertTrue(encrypted.name.endswith(".sqlite3.enc"))
             self.assertFalse(source.exists())
+            self.assertEqual(encrypted.stat().st_mode & 0o777, 0o600)
 
-    def test_full_backup_contains_both_databases_and_police_state_encrypted(self):
+    def test_snapshot_names_are_unique_and_integrity_checked(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            database = root / "source.sqlite3"
+            with sqlite3.connect(database) as conn:
+                conn.execute("CREATE TABLE sample (value TEXT)")
+                conn.execute("INSERT INTO sample VALUES ('safe')")
+            first = Path(snapshot_sqlite(str(database), str(root), "ai_workers"))
+            second = Path(snapshot_sqlite(str(database), str(root), "ai_workers"))
+            self.assertNotEqual(first, second)
+            self.assertEqual(first.stat().st_mode & 0o777, 0o600)
+            for snapshot in (first, second):
+                with sqlite3.connect(snapshot) as conn:
+                    self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+
+    def test_retention_only_deletes_old_kota_kita_encrypted_backups(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            keep = root / "kota-kita-full-new.zip.enc"
+            old = root / "kota-kita-full-old.zip.enc"
+            unrelated = root / "important.txt"
+            snapshot = root / "polisi-older.sqlite3"
+            for path in (keep, old, unrelated, snapshot):
+                path.write_text("preserve", encoding="utf-8")
+            os.utime(keep, (30, 30))
+            os.utime(old, (10, 10))
+            prune_old_files(str(root), keep=1)
+            self.assertTrue(keep.exists())
+            self.assertFalse(old.exists())
+            self.assertTrue(unrelated.exists())
+            self.assertTrue(snapshot.exists())
+
+    def test_full_backup_contains_databases_and_state_encrypted(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "data").mkdir()
             (root / "reports").mkdir()
             (root / "violations.json").write_text('{"123": []}', encoding="utf-8")
             (root / "pending_punishments.json").write_text("[]", encoding="utf-8")
-            for name in ("ai_workers.sqlite3", "camat_exp.sqlite3", "polisi.sqlite3", "telegram_monitor.sqlite3"):
+            outside = root / "outside-secret.txt"
+            outside.write_text("do not archive", encoding="utf-8")
+            for name in (
+                "ai_workers.sqlite3", "camat_exp.sqlite3", "polisi.sqlite3",
+                "telegram_monitor.sqlite3",
+            ):
                 db = sqlite3.connect(root / "data" / name)
                 db.execute("CREATE TABLE sample (value TEXT)")
                 db.execute("INSERT INTO sample VALUES ('preserved')")
                 db.commit()
                 db.close()
             (root / "reports" / "daily.txt").write_text("report", encoding="utf-8")
+            try:
+                (root / "reports" / "external.txt").symlink_to(outside)
+            except OSError:
+                self.skipTest("Symlinks are unavailable in this environment")
 
             key = Fernet.generate_key().decode()
             with patch.multiple(
@@ -74,8 +117,12 @@ class BackupSecurityTests(unittest.TestCase):
                 self.assertIn("state/violations.json", names)
                 self.assertIn("state/pending_punishments.json", names)
                 self.assertIn("reports/daily.txt", names)
+                self.assertNotIn("reports/external.txt", names)
                 manifest = json.loads(bundle.read("manifest.json"))
-                self.assertEqual(set(manifest["databases"]), {"ai_workers", "camat_exp", "polisi", "telegram_monitor"})
+                self.assertEqual(
+                    set(manifest["databases"]),
+                    {"ai_workers", "camat_exp", "polisi", "telegram_monitor"},
+                )
             self.assertEqual(
                 sorted(p.suffix for p in (root / "backups").iterdir()),
                 [".enc"],
@@ -99,9 +146,30 @@ class BackupSecurityTests(unittest.TestCase):
                         "preserved",
                     )
             with self.assertRaises(FileExistsError):
+                backup_job.restore_backup(str(encrypted_path), str(restored), key)
+
+    def test_restore_rejects_path_traversal_without_writing_outside_staging(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            key = Fernet.generate_key().decode()
+            archive = io.BytesIO()
+            manifest = {
+                "format_version": 1,
+                "databases": ["ai_workers", "camat_exp", "polisi"],
+                "state_files": [],
+                "reports_included": False,
+            }
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("manifest.json", json.dumps(manifest))
+                bundle.writestr("../escape.txt", "unsafe")
+            encrypted = root / "malicious.zip.enc"
+            encrypted.write_bytes(Fernet(key.encode()).encrypt(archive.getvalue()))
+            with self.assertRaisesRegex(ValueError, "Unsafe path"):
                 backup_job.restore_backup(
-                    str(encrypted_path), str(restored), key
+                    str(encrypted), str(root / "restore"), key
                 )
+            self.assertFalse((root / "escape.txt").exists())
+            self.assertFalse((root / "restore").exists())
 
     def test_backup_job_fails_before_snapshot_when_key_missing(self):
         with patch.object(backup_job.config, "BACKUP_ENCRYPTION_KEY", ""):
