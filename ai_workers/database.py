@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+from contextlib import contextmanager
 import uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -28,12 +30,22 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def connect(self):
         con = sqlite3.connect(self.path, timeout=15)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA busy_timeout = 15000")
         con.execute("PRAGMA foreign_keys = ON")
-        return con
+        try:
+            with con:
+                yield con
+        finally:
+            if os.name == "posix":
+                for suffix in ("", "-wal", "-shm"):
+                    path = Path(str(self.path) + suffix)
+                    if path.exists():
+                        os.chmod(path, 0o600)
+            con.close()
 
     def _init_schema(self) -> None:
         with self.connect() as con:
