@@ -1,5 +1,39 @@
 # KOTA-KITA
 
+## Deploy four Discord bots on Wispbyte
+
+Use Python 3.11 and upload the contents of `kota-kita-discord-runtime.zip` to the Discord bot application directory. Install dependencies with:
+
+```bash
+pip install -r requirements.txt
+```
+
+Set the Wispbyte startup command to:
+
+```bash
+python main.py
+```
+
+The runtime package intentionally excludes `.env`, `data/`, legacy state files, tests, and the old `Bot.zip`. Keep the existing private `.env` and production `data/` directory intact when updating code. Do not replace `.env` with `env.example`; use `env.example` only as a reference for variable names. Back up production databases before any manual file replacement.
+
+The four Discord bots run under independent supervisors in one Python process. A bot-level failure restarts only that bot; a full process crash or event-loop stall can still affect all four.
+
+## Deploy Telegram Monitor separately
+
+Upload the contents of `kota-kita-telegram-monitor.zip` to its own hosting service. Install its smaller dependency set:
+
+```bash
+pip install -r requirements-telegram-monitor.txt
+```
+
+Start it with:
+
+```bash
+python telegram_monitor.py
+```
+
+Configure its private environment variables on that host. Telegram Monitor is a separate process and is not started by `main.py`.
+
 ## Telegram Monitor (standalone)
 
 Run this process separately from the four Discord bots:
