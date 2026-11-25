@@ -1,4 +1,6 @@
-"""Encrypted full-system backup for persistent KOTA KITA data."""
+"""Encrypted full-system backup and inspection-only restore for KOTA KITA."""
+from __future__ import annotations
+
 import asyncio
 import io
 import json
@@ -6,14 +8,23 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import threading
 import zipfile
-from pathlib import Path, PurePosixPath
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import config
-from .storage import snapshot_sqlite, encrypt_file, prune_old_files
 from .drive_backup import upload_file
+from .polisi_storage import _validate_pending, _validate_violations
+from .storage import encrypt_file, prune_old_files, snapshot_sqlite
+
+
+_BACKUP_LOCK = threading.Lock()
+_REQUIRED_DATABASES = {"ai_workers", "camat_exp", "polisi"}
+_ALLOWED_DATABASES = _REQUIRED_DATABASES | {"telegram_monitor"}
+_ALLOWED_STATE_FILES = {"violations.json", "pending_punishments.json"}
+_MAX_ARCHIVE_FILES = 5000
+_MAX_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024
 
 
 def _project_path(value: str) -> Path:
@@ -25,12 +36,23 @@ def _run_backup() -> dict:
     if not config.BACKUP_ENCRYPTION_KEY:
         raise RuntimeError("Backup encryption key is required; no backup was created.")
 
+    with _BACKUP_LOCK:
+        return _create_backup()
+
+
+def _create_backup() -> dict:
     backup_dir = _project_path(config.BACKUP_DIR)
     backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(backup_dir, 0o700)
+
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    archive = backup_dir / ("kota-kita-full-" + stamp + ".zip")
-    snapshots = []
+    fd, archive_name = tempfile.mkstemp(
+        prefix=f"kota-kita-full-{stamp}-", suffix=".zip", dir=backup_dir
+    )
+    os.close(fd)
+    archive = Path(archive_name)
+    os.chmod(archive, 0o600)
+    snapshots: list[tuple[str, Path]] = []
 
     databases = [
         ("ai_workers", _project_path(config.DB_PATH)),
@@ -40,48 +62,51 @@ def _run_backup() -> dict:
     monitor_db = _project_path(config.TELEGRAM_MONITOR_DB_PATH)
     if monitor_db.is_file():
         databases.append(("telegram_monitor", monitor_db))
+
     state_files = (
         _project_path("violations.json"),
         _project_path("pending_punishments.json"),
     )
-
     try:
         for label, db_path in databases:
             snapshot = Path(snapshot_sqlite(str(db_path), str(backup_dir), label))
-            os.chmod(snapshot, 0o600)
             snapshots.append((label, snapshot))
+
+        reports_dir = _project_path(config.REPORTS_DIR)
+        included_state: list[str] = []
+        report_files = []
+        if reports_dir.is_dir():
+            report_files = [
+                path for path in reports_dir.rglob("*")
+                if path.is_file() and not path.is_symlink()
+            ]
 
         with zipfile.ZipFile(
             archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=3
         ) as bundle:
             for label, snapshot in snapshots:
-                bundle.write(snapshot, "databases/" + label + ".sqlite3")
+                bundle.write(snapshot, f"databases/{label}.sqlite3")
 
-            included_state = []
             for state_file in state_files:
-                if state_file.is_file():
-                    bundle.write(state_file, "state/" + state_file.name)
+                if state_file.is_file() and not state_file.is_symlink():
+                    bundle.write(state_file, f"state/{state_file.name}")
                     included_state.append(state_file.name)
 
-            reports_dir = _project_path(config.REPORTS_DIR)
-            if reports_dir.is_dir():
-                for report in reports_dir.rglob("*"):
-                    if not report.is_file():
-                        continue
-                    if report.name.lower() in {
-                        ".env", "token", "secrets.json", "credentials.json"
-                    } or report.suffix.lower() in {".key", ".pem"}:
-                        continue
-                    bundle.write(
-                        report,
-                        "reports/" + str(report.relative_to(reports_dir)),
-                    )
+            for report in report_files:
+                if report.name.lower() in {
+                    ".env", "token", "secrets.json", "credentials.json"
+                } or report.suffix.lower() in {".key", ".pem"}:
+                    continue
+                bundle.write(
+                    report,
+                    "reports/" + str(report.relative_to(reports_dir)),
+                )
 
             manifest = {
                 "created_at": datetime.now(timezone.utc).isoformat(),
                 "databases": [label for label, _ in snapshots],
                 "state_files": included_state,
-                "reports_included": reports_dir.is_dir(),
+                "reports_included": bool(report_files),
                 "format_version": 1,
             }
             bundle.writestr(
@@ -89,13 +114,15 @@ def _run_backup() -> dict:
                 json.dumps(manifest, ensure_ascii=False, indent=2),
             )
 
-        os.chmod(archive, 0o600)
         encrypted = Path(encrypt_file(str(archive), config.BACKUP_ENCRYPTION_KEY))
         os.chmod(encrypted, 0o600)
 
         uploaded = []
         if config.DRIVE_ENABLED:
-            uploaded.append(upload_file(str(encrypted)))
+            response = upload_file(str(encrypted))
+            if not isinstance(response, dict) or not response.get("id"):
+                raise RuntimeError("Google Drive did not confirm the backup upload.")
+            uploaded.append(response)
 
         result = {
             "ok": True,
@@ -115,12 +142,28 @@ def _run_backup() -> dict:
 
 
 async def create_and_upload_backup() -> dict:
-    """Run blocking SQLite/HTTP work off the Discord event loop."""
+    """Run blocking SQLite and HTTP work off the Discord event loop."""
     return await asyncio.to_thread(_run_backup)
 
 
-def restore_backup(encrypted_backup: str, destination: str, encryption_key: str) -> dict:
-    """Safely restore a verified encrypted backup into a new, empty path."""
+def _validate_archive_path(name: str) -> PurePosixPath:
+    relative = PurePosixPath(name)
+    if (
+        not name
+        or relative.is_absolute()
+        or ".." in relative.parts
+        or "\\" in name
+        or ":" in name
+        or any(part in {"", "."} for part in relative.parts)
+    ):
+        raise ValueError("Unsafe path in backup archive.")
+    return relative
+
+
+def restore_backup(
+    encrypted_backup: str, destination: str, encryption_key: str
+) -> dict:
+    """Decrypt and verify a backup into a new folder; never installs live databases."""
     if not encryption_key:
         raise RuntimeError("Backup encryption key is required.")
     from cryptography.fernet import Fernet
@@ -135,48 +178,102 @@ def restore_backup(encrypted_backup: str, destination: str, encryption_key: str)
             Path(encrypted_backup).read_bytes()
         )
         with zipfile.ZipFile(io.BytesIO(payload)) as bundle:
-            names = set(bundle.namelist())
+            infos = bundle.infolist()
+            if len(infos) > _MAX_ARCHIVE_FILES:
+                raise ValueError("Backup archive contains too many entries.")
+            names = [info.filename for info in infos]
+            if len(names) != len(set(names)):
+                raise ValueError("Duplicate paths in backup archive are not allowed.")
             if "manifest.json" not in names:
                 raise ValueError("Backup manifest is missing.")
+            if sum(info.file_size for info in infos) > _MAX_UNCOMPRESSED_BYTES:
+                raise ValueError("Backup archive exceeds the allowed uncompressed size.")
+
             manifest = json.loads(bundle.read("manifest.json"))
-            if manifest.get("format_version") != 1:
-                raise ValueError("Unsupported backup format.")
+            if not isinstance(manifest, dict) or manifest.get("format_version") != 1:
+                raise ValueError("Unsupported backup manifest.")
             databases = manifest.get("databases")
-            required_databases = {"ai_workers", "camat_exp", "polisi"}
-            allowed_databases = required_databases | {"telegram_monitor"}
+            state_files = manifest.get("state_files")
             if (
                 not isinstance(databases, list)
-                or not required_databases.issubset(databases)
-                or not set(databases).issubset(allowed_databases)
+                or len(databases) != len(set(databases))
+                or not _REQUIRED_DATABASES.issubset(databases)
+                or not set(databases).issubset(_ALLOWED_DATABASES)
             ):
                 raise ValueError("Backup does not contain the required databases.")
+            if (
+                not isinstance(state_files, list)
+                or len(state_files) != len(set(state_files))
+                or not set(state_files).issubset(_ALLOWED_STATE_FILES)
+            ):
+                raise ValueError("Backup state-file manifest is invalid.")
+            if not isinstance(manifest.get("reports_included"), bool):
+                raise ValueError("Backup report manifest is invalid.")
 
-            for info in bundle.infolist():
-                relative = PurePosixPath(info.filename)
-                if relative.is_absolute() or ".." in relative.parts or "\\" in info.filename:
-                    raise ValueError("Unsafe path in backup archive.")
-                if (info.external_attr >> 16) & 0o170000 == 0o120000:
-                    raise ValueError("Symbolic links are not allowed in backup archives.")
-                output = staging.joinpath(*relative.parts)
+            actual_databases: set[str] = set()
+            actual_state: set[str] = set()
+            for info in infos:
+                relative = _validate_archive_path(info.filename)
+                mode = (info.external_attr >> 16) & 0o170000
+                if mode == 0o120000 or mode not in {0, 0o100000, 0o040000}:
+                    raise ValueError("Only regular files and directories are allowed.")
                 if info.is_dir():
-                    output.mkdir(parents=True, exist_ok=True, mode=0o700)
                     continue
+
+                parts = relative.parts
+                if info.filename == "manifest.json":
+                    pass
+                elif len(parts) == 2 and parts[0] == "databases":
+                    label = parts[1]
+                    if label != Path(label).name or not label.endswith(".sqlite3"):
+                        raise ValueError("Invalid database path in backup.")
+                    actual_databases.add(label.removesuffix(".sqlite3"))
+                elif len(parts) == 2 and parts[0] == "state":
+                    if parts[1] not in _ALLOWED_STATE_FILES:
+                        raise ValueError("Unexpected state file in backup.")
+                    actual_state.add(parts[1])
+                elif parts[0] == "reports" and len(parts) > 1:
+                    pass
+                else:
+                    raise ValueError("Unexpected file in backup archive.")
+
+                output = staging.joinpath(*parts)
                 output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                with bundle.open(info) as source, output.open("xb") as dest:
-                    shutil.copyfileobj(source, dest)
+                with bundle.open(info) as source, output.open("xb") as dest_file:
+                    copied = 0
+                    while chunk := source.read(1024 * 1024):
+                        copied += len(chunk)
+                        if copied > info.file_size:
+                            raise ValueError("Archive entry size does not match its header.")
+                        dest_file.write(chunk)
+                    if copied != info.file_size:
+                        raise ValueError("Archive entry is truncated.")
                 os.chmod(output, 0o600)
 
+            if actual_databases != set(databases):
+                raise ValueError("Database files do not match the backup manifest.")
+            if actual_state != set(state_files):
+                raise ValueError("State files do not match the backup manifest.")
+
         for label in databases:
-            database = staging / "databases" / (label + ".sqlite3")
-            if not database.is_file():
-                raise ValueError(f"Backup database is missing: {label}")
-            with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as conn:
+            database = staging / "databases" / f"{label}.sqlite3"
+            with sqlite3.connect(
+                database.resolve().as_uri() + "?mode=ro", uri=True
+            ) as conn:
                 check = conn.execute("PRAGMA integrity_check").fetchone()
             if not check or check[0] != "ok":
                 raise RuntimeError(f"Restored database failed integrity check: {label}")
 
+        state_dir = staging / "state"
+        violations_file = state_dir / "violations.json"
+        pending_file = state_dir / "pending_punishments.json"
+        if violations_file.exists():
+            _validate_violations(json.loads(violations_file.read_text(encoding="utf-8")))
+        if pending_file.exists():
+            _validate_pending(json.loads(pending_file.read_text(encoding="utf-8")))
+
         os.chmod(staging, 0o700)
-        os.replace(staging, target)
+        os.rename(staging, target)
         return {"ok": True, "destination": str(target), "databases": databases}
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
