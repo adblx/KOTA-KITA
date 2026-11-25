@@ -1,0 +1,42 @@
+import unittest
+
+from bot.marketing import MIN_PROPOSAL_SCORE, score_candidate
+
+
+class MarketingScoringTests(unittest.TestCase):
+    def test_calculates_weighted_score_and_threshold(self):
+        candidate = {"skor": {
+            "bukti": 25,
+            "relevansi": 20,
+            "kelayakan": 15,
+            "keterukuran": 10,
+            "risiko_dan_kebaruan": 5,
+        }}
+        score, valid = score_candidate(candidate)
+        self.assertTrue(valid)
+        self.assertEqual(score, 75)
+        self.assertEqual(score >= MIN_PROPOSAL_SCORE, True)
+
+    def test_rejects_out_of_range_or_missing_score_components(self):
+        score, valid = score_candidate({"skor": {
+            "bukti": 31, "relevansi": 25, "kelayakan": 20,
+            "keterukuran": 15, "risiko_dan_kebaruan": 10,
+        }})
+        self.assertFalse(valid)
+        self.assertEqual(score, 0)
+
+        score, valid = score_candidate({"skor": {"bukti": 30}})
+        self.assertFalse(valid)
+        self.assertEqual(score, 0)
+
+    def test_rejects_boolean_scores(self):
+        score, valid = score_candidate({"skor": {
+            "bukti": True, "relevansi": 25, "kelayakan": 20,
+            "keterukuran": 15, "risiko_dan_kebaruan": 10,
+        }})
+        self.assertFalse(valid)
+        self.assertEqual(score, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -392,6 +392,13 @@ class TelegramMonitor:
                 "disable_web_page_preview": True,
             })
 
+    async def process_updates(self, updates: list[dict]) -> None:
+        for update in updates or []:
+            next_offset = int(update["update_id"]) + 1
+            await self.handle_update(update)
+            await asyncio.to_thread(self.store.set_offset, next_offset)
+            self.offset = next_offset
+
     async def telegram_loop(self):
         while True:
             try:
@@ -399,10 +406,7 @@ class TelegramMonitor:
                 if self.offset is not None:
                     params["offset"] = self.offset
                 updates = await self.telegram("getUpdates", params)
-                for update in updates or []:
-                    self.offset = update["update_id"] + 1
-                    await self.handle_update(update)
-                    await asyncio.to_thread(self.store.set_offset, self.offset)
+                await self.process_updates(updates)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

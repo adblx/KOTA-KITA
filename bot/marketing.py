@@ -36,6 +36,31 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+SCORE_WEIGHTS = {
+    "bukti": 30,
+    "relevansi": 25,
+    "kelayakan": 20,
+    "keterukuran": 15,
+    "risiko_dan_kebaruan": 10,
+}
+MIN_PROPOSAL_SCORE = 75
+
+
+def score_candidate(item: dict) -> tuple[int, bool]:
+    """Calculate a conservative 0–100 score from bounded, explicit components."""
+    components = item.get("skor")
+    if not isinstance(components, dict):
+        return 0, False
+
+    values = []
+    for name, maximum in SCORE_WEIGHTS.items():
+        value = components.get(name)
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= maximum:
+            return 0, False
+        values.append(value)
+    return sum(values), True
+
+
 def split_discord_message(content: str, limit: int = 1800):
     """Membagi laporan menjadi beberapa pesan tanpa memotong kata."""
 
@@ -729,12 +754,18 @@ TUGAS ANALISIS:
 1. Nilai kondisi pertumbuhan dan aktivitas berdasarkan bukti.
 2. Jelaskan apa yang benar-benar diketahui dan apa yang belum bisa disimpulkan.
 3. Identifikasi peluang pengembangan komunitas yang masuk akal.
-4. Susun maksimal 3 prioritas tindakan. Setiap tindakan harus:
-   - spesifik dan bisa dilakukan,
-   - gratis atau tanpa biaya,
-   - menyebutkan tujuan,
-   - menyebutkan cara mengukur hasil,
-   - menyebutkan jangka waktu uji yang wajar.
+4. Susun maksimal 3 kandidat tindakan. Setiap kandidat harus spesifik, gratis,
+   feasible, terukur, berbeda dari riwayat, dan aman.
+   Beri skor komponen integer sesuai batas berikut:
+   - bukti: 0–30 (kekuatan dan kecukupan bukti yang tersedia),
+   - relevansi: 0–25 (kesesuaian dengan masalah dan profil komunitas),
+   - kelayakan: 0–20 (dapat dijalankan dengan kemampuan Marketing saat ini),
+   - keterukuran: 0–15 (keberhasilan dapat diamati secara realistis),
+   - risiko_dan_kebaruan: 0–10 (risiko rendah dan tidak mengulang tindakan lama).
+   Total dihitung sistem, bukan kamu. Hanya kandidat dengan total minimal 75/100
+   yang boleh diteruskan sebagai usulan. Jangan menaikkan skor demi memenuhi ambang.
+   Jika tidak ada kandidat yang layak, kosongkan prioritas_tindakan dan jelaskan
+   alasan tidak adanya proposal.
 5. Berikan ide aktivitas yang relevan dengan profil komunitas (gaming/mabar, pertemanan dan obrolan santai, kreator/streamer, kegiatan sosial/event). Perlakukan semuanya sebagai pilar yang mungkin, bukan bukti bahwa anggota menyukai semuanya. Usulkan validasi minat secara sukarela sebelum kampanye besar.
 6. Tentukan deliverable_type untuk setiap prioritas:
    - NATIVE_POLL hanya jika usulan berupa voting/survei dengan 2–10 pilihan tetap yang dapat diklik pada Discord Poll asli.
@@ -772,12 +803,22 @@ Skema JSON wajib:
       "tujuan": "hasil yang ingin dicapai",
       "cara_ukur": "metrik atau bukti keberhasilan",
       "durasi_uji": "jangka waktu pengujian",
+      "skor": {
+        "bukti": 0,
+        "relevansi": 0,
+        "kelayakan": 0,
+        "keterukuran": 0,
+        "risiko_dan_kebaruan": 0
+      },
+      "alasan_skor": "alasan singkat berdasarkan bukti",
       "deliverable_type": "NATIVE_POLL atau TEXT_PUBLICATION"
     }
   ],
   "data_tambahan": [
     "data yang perlu dikumpulkan pada audit berikutnya"
   ],
+  "alasan_tidak_ada_proposal": "INSUFFICIENT_EVIDENCE, NO_RELEVANT_OPPORTUNITY, atau NO_FEASIBLE_ACTION",
+  "penjelasan_tidak_ada_proposal": "alasan faktual jika tidak ada kandidat",
   "keterbatasan": "hal penting yang belum bisa disimpulkan dari data"
 }
 """
@@ -854,22 +895,18 @@ Skema JSON wajib:
             for index, item in enumerate(priorities[:3], start=1):
 
                 if isinstance(item, dict):
+                    score, score_valid = score_candidate(item)
                     normalized_priorities.append({
-                        "prioritas": str(
-                            item.get("prioritas", index)
-                        ),
-                        "tindakan": str(
-                            item.get("tindakan", "")
-                        )[:700],
-                        "tujuan": str(
-                            item.get("tujuan", "")
-                        )[:400],
-                        "cara_ukur": str(
-                            item.get("cara_ukur", "")
-                        )[:400],
-                        "durasi_uji": str(
-                            item.get("durasi_uji", "")
-                        )[:150],
+                        "prioritas": str(item.get("prioritas", index)),
+                        "tindakan": str(item.get("tindakan", ""))[:700],
+                        "tujuan": str(item.get("tujuan", ""))[:400],
+                        "cara_ukur": str(item.get("cara_ukur", ""))[:400],
+                        "durasi_uji": str(item.get("durasi_uji", ""))[:150],
+                        "skor": dict(item.get("skor", {})) if isinstance(item.get("skor"), dict) else {},
+                        "skor_total": score,
+                        "skor_valid": score_valid,
+                        "alasan_skor": str(item.get("alasan_skor", ""))[:400],
+                        "layak_diajukan": score_valid and score >= MIN_PROPOSAL_SCORE,
                         "deliverable_type": (
                             "NATIVE_POLL"
                             if str(item.get("deliverable_type", "")).upper().strip() == "NATIVE_POLL"
@@ -902,6 +939,15 @@ Skema JSON wajib:
             "data_tambahan": clean_list(
                 data.get("data_tambahan", []), 5
             ),
+            "alasan_tidak_ada_proposal": (
+                str(data.get("alasan_tidak_ada_proposal", "INSUFFICIENT_EVIDENCE")).upper().strip()
+                if str(data.get("alasan_tidak_ada_proposal", "INSUFFICIENT_EVIDENCE")).upper().strip()
+                in {"INSUFFICIENT_EVIDENCE", "NO_RELEVANT_OPPORTUNITY", "NO_FEASIBLE_ACTION"}
+                else "INSUFFICIENT_EVIDENCE"
+            ),
+            "penjelasan_tidak_ada_proposal": str(
+                data.get("penjelasan_tidak_ada_proposal", "")
+            )[:800],
             "keterbatasan": str(
                 data.get("keterbatasan", "")
             )[:800],
@@ -981,6 +1027,10 @@ Skema JSON wajib:
                     block.append(
                         f"• **Durasi Uji:** {item['durasi_uji']}"
                     )
+                block.append(
+                    f"• **Skor Kelayakan:** {item.get('skor_total', 0)}/100 "
+                    f"({'LOLOS' if item.get('layak_diajukan') else 'TIDAK LOLOS'} ambang {MIN_PROPOSAL_SCORE})"
+                )
 
                 priority_sections.append(
                     "\n".join(block)
@@ -1133,6 +1183,35 @@ Skema JSON wajib:
 
                 report["ai_analysis"] = analysis
                 report["ai_analysis_method"] = "gemini"
+                if analysis.get("format") == "structured":
+                    candidates = analysis.get("prioritas_tindakan", [])
+                    eligible = [
+                        item for item in candidates
+                        if isinstance(item, dict) and item.get("layak_diajukan") is True
+                    ]
+                    if not eligible:
+                        highest = max(
+                            (item for item in candidates if isinstance(item, dict)),
+                            key=lambda item: int(item.get("skor_total", 0)),
+                            default=None,
+                        )
+                        report["marketing_status_report"] = {
+                            "status": "COMPLETED_NO_PROPOSAL",
+                            "threshold": MIN_PROPOSAL_SCORE,
+                            "highest_score": int(highest.get("skor_total", 0)) if highest else None,
+                            "reason": (
+                                "BELOW_THRESHOLD" if highest else
+                                analysis.get("alasan_tidak_ada_proposal", "INSUFFICIENT_EVIDENCE")
+                            ),
+                            "explanation": (
+                                f"Kandidat tertinggi memperoleh {highest.get('skor_total', 0)}/100, "
+                                f"di bawah ambang {MIN_PROPOSAL_SCORE}. "
+                                f"Alasan penilaian: {highest.get('alasan_skor') or 'Skor komponen tidak mencukupi.'}"
+                                if highest else
+                                analysis.get("penjelasan_tidak_ada_proposal")
+                                or "Tidak ditemukan kandidat yang didukung bukti dan layak dijalankan."
+                            ),
+                        }
 
                 logging.info(
                     "Marketing audit analysis generated: guild=%s method=gemini",

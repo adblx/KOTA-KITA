@@ -125,3 +125,39 @@ class HealthcheckHeartbeatTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TelegramUpdateProcessingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_offset_is_not_advanced_when_handler_fails(self):
+        with TemporaryDirectory() as temp:
+            monitor = TelegramMonitor({
+                "db_path": Path(temp) / "monitor.sqlite3",
+                "owner_id": 1,
+                "chat_id": 2,
+                "checks": {},
+            })
+            monitor.offset = 40
+            monitor.handle_update = AsyncMock(side_effect=RuntimeError("send failed"))
+
+            with self.assertRaisesRegex(RuntimeError, "send failed"):
+                await monitor.process_updates([{"update_id": 40}])
+
+            self.assertEqual(monitor.offset, 40)
+            self.assertEqual(monitor.store.get_offset(), None)
+
+    async def test_offset_is_persisted_after_handler_succeeds(self):
+        with TemporaryDirectory() as temp:
+            monitor = TelegramMonitor({
+                "db_path": Path(temp) / "monitor.sqlite3",
+                "owner_id": 1,
+                "chat_id": 2,
+                "checks": {},
+            })
+            monitor.offset = 40
+            monitor.handle_update = AsyncMock()
+
+            await monitor.process_updates([{"update_id": 40}])
+
+            self.assertEqual(monitor.offset, 41)
+            self.assertEqual(monitor.store.get_offset(), 41)
+            monitor.handle_update.assert_awaited_once()

@@ -405,31 +405,6 @@ class AIWorkerCog(commands.Cog):
         items: list[dict] = []
         seen: set[str] = set()
 
-        recommendations = report.get("recommendations", [])
-        if isinstance(recommendations, list):
-            for item in recommendations[:4]:
-                if not isinstance(item, dict):
-                    continue
-                action = str(item.get("action", "")).strip()
-                finding = str(item.get("finding", "")).strip()
-                if not action:
-                    continue
-                key = action.casefold()
-                if key in seen:
-                    continue
-                seen.add(key)
-                items.append({
-                    "source": "Rekomendasi Marketing",
-                    "priority": str(item.get("priority", "UNASSESSED")),
-                    "proposal": action,
-                    "context": finding,
-                    "evidence": str(item.get("evidence", "")).strip(),
-                    "goal": str(item.get("goal", "")).strip(),
-                    "measure": str(item.get("measure", "")).strip(),
-                    "duration": str(item.get("duration", "")).strip(),
-                    "deliverable_type": "TEXT_PUBLICATION",
-                })
-
         ai_analysis = report.get("ai_analysis")
         if isinstance(ai_analysis, dict):
             priorities = ai_analysis.get("prioritas_tindakan", [])
@@ -438,7 +413,11 @@ class AIWorkerCog(commands.Cog):
                     if not isinstance(item, dict):
                         continue
                     action = str(item.get("tindakan", "")).strip()
-                    if not action:
+                    if (
+                        not action
+                        or item.get("layak_diajukan") is not True
+                        or int(item.get("skor_total", 0)) < 75
+                    ):
                         continue
                     key = action.casefold()
                     if key in seen:
@@ -453,6 +432,7 @@ class AIWorkerCog(commands.Cog):
                         "goal": str(item.get("tujuan", "")).strip(),
                         "measure": str(item.get("cara_ukur", "")).strip(),
                         "duration": str(item.get("durasi_uji", "")).strip(),
+                        "score": int(item.get("skor_total", 0)),
                         "deliverable_type": (
                             "NATIVE_POLL"
                             if str(item.get("deliverable_type", "")).upper().strip() == "NATIVE_POLL"
@@ -466,22 +446,6 @@ class AIWorkerCog(commands.Cog):
     def format_marketing_original_proposals(report: dict) -> str:
         """Render Marketing source recommendations without rewriting their meaning."""
         lines = []
-        recommendations = report.get("recommendations", [])
-        if isinstance(recommendations, list):
-            for index, item in enumerate(recommendations[:4], start=1):
-                if not isinstance(item, dict):
-                    continue
-                finding = str(item.get("finding", "")).strip()
-                action = str(item.get("action", "")).strip()
-                evidence = str(item.get("evidence", "")).strip()
-                priority = str(item.get("priority", "UNASSESSED")).strip()
-                if finding or action:
-                    lines.append(
-                        f"{index}. [{priority}] {finding}\n"
-                        f"   Usulan Marketing: {action}\n"
-                        f"   Bukti Marketing: {evidence}"
-                    )
-
         ai_analysis = report.get("ai_analysis")
         if isinstance(ai_analysis, dict):
             priorities = ai_analysis.get("prioritas_tindakan", [])
@@ -489,9 +453,9 @@ class AIWorkerCog(commands.Cog):
                 for index, item in enumerate(priorities[:3], start=1):
                     if isinstance(item, dict):
                         action = str(item.get("tindakan", "")).strip()
-                        if action:
+                        if action and item.get("layak_diajukan") is True and int(item.get("skor_total", 0)) >= 75:
                             lines.append(
-                                f"Prioritas AI Marketing {index}: {action}\n"
+                                f"Prioritas AI Marketing {index} [{item.get('skor_total', 0)}/100]: {action}\n"
                                 f"Tujuan: {str(item.get('tujuan', '')).strip()}\n"
                                 f"Ukuran keberhasilan: {str(item.get('cara_ukur', '')).strip()}\n"
                                 f"Durasi uji: {str(item.get('durasi_uji', '')).strip()}"
@@ -1311,6 +1275,24 @@ class AIWorkerCog(commands.Cog):
             )
             return
 
+        status_report = report.get("marketing_status_report")
+        if isinstance(status_report, dict):
+            highest = status_report.get("highest_score")
+            score_text = f"{highest}/100" if highest is not None else "tidak ada kandidat"
+            await self.send_long(
+                ctx,
+                "**LAPORAN INTERNAL AI MARKETING → AI MANAGER**\n"
+                f"Server: {ctx.guild.name}\n"
+                f"Report ID: {row['report_id']}\n"
+                "Status: Audit selesai; tidak ada proposal yang diteruskan.\n"
+                f"Skor tertinggi: {score_text}\n"
+                f"Ambang minimum: {status_report.get('threshold', 75)}/100\n"
+                f"Alasan: {status_report.get('reason', 'INSUFFICIENT_EVIDENCE')}\n"
+                f"Penjelasan: {status_report.get('explanation', 'Tidak ada kandidat yang memenuhi syarat.')}\n\n"
+                "Laporan ini diteruskan oleh AI Manager. AI Marketing tidak menghubungi Owner secara langsung."
+            )
+            return
+
         report_key = (str(ctx.guild.id), int(row["report_id"]))
         if report_key in self._auto_processing_reports and not getattr(ctx, "manager_auto", False):
             await ctx.reply(
@@ -1390,7 +1372,10 @@ BATAS KEMAMPUAN MARKETING (WAJIB DIPATUHI):
     bahwa setiap pesan setelah publikasi disebabkan oleh satu post tertentu.
 
 ATURAN KEPUTUSAN:
-14. Maksimal satu proposal. Pilih tindakan baru paling sederhana yang sesuai data,
+14. Kandidat asli Marketing hanya dapat dipertimbangkan jika skor kelayakannya
+    sudah dihitung sistem dan minimal 75/100. Jangan memasukkan kandidat tanpa skor,
+    skor tidak valid, atau skor di bawah 75 sebagai usulan Marketing.
+15. Maksimal satu proposal. Pilih tindakan baru paling sederhana yang sesuai data,
     berbeda dari riwayat, dan masuk dalam batas kemampuan di atas.
 15. Jika usulan berupa polling dengan pilihan jawaban tetap, pertahankan sebagai
     NATIVE_POLL dan jangan mengubahnya menjadi instruksi memberi reaksi/komentar.
