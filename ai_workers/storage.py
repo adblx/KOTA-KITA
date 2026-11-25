@@ -37,7 +37,7 @@ def snapshot_sqlite(db_path: str, output_dir: str, label: str = "ai-worker") -> 
 def encrypt_file(path: str, key: str) -> str:
     """Encrypt a backup with Fernet; caller must store the key outside Drive."""
     if not key:
-        return path
+        raise RuntimeError("Backup encryption key is required; plaintext backup is blocked.")
     from cryptography.fernet import Fernet
     fernet = Fernet(key.encode("utf-8"))
     src = Path(path)
