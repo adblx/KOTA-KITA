@@ -101,12 +101,15 @@ async def supervise_bot(label: str) -> None:
         connect_live_clients(label, client)
 
         async def trace_command_error(ctx, error):
+            command_name = (
+                ctx.command.qualified_name if ctx.command else "unknown"
+            )
             logging.error(
-                "[COMMAND SOURCE] Bot=%s | Bot ID=%s | Message=%r | Error=%r",
+                "[COMMAND ERROR] Bot=%s | Bot ID=%s | Command=%s | ErrorType=%s",
                 label,
                 client.user.id if client.user else "Belum login",
-                ctx.message.content,
-                error,
+                command_name,
+                type(error).__name__,
             )
 
         client.add_listener(trace_command_error, "on_command_error")
