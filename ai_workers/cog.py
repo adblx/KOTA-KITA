@@ -1297,7 +1297,7 @@ class AIWorkerCog(commands.Cog):
                     "**LAPORAN KEGAGALAN PROVIDER AI MARKETING → AI MANAGER**\n"
                     f"Server: {ctx.guild.name}\n"
                     f"Report ID: {row['report_id']}\n"
-                    "Status: Semua 8 provider gagal. Audit dihentikan; tidak ada retry hari ini.\n"
+                    "Status: Semua 3 provider gagal. Audit dihentikan; tidak ada retry hari ini.\n"
                     + "\n".join(provider_lines)
                     + "\n\nAI Marketing hanya melapor ke AI Manager. AI Manager meneruskan laporan kepada Owner."
                 )
