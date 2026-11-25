@@ -108,6 +108,7 @@ def is_sensitive_file(path: Path) -> bool:
             "discord-token", "discord_token", "telegram-token",
             "telegram_token",
         ))
+        or "token" in name
         or name.startswith("id_rsa")
         or name.startswith("id_ed25519")
         or suffix in sensitive_suffixes
