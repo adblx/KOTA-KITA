@@ -736,7 +736,11 @@ TUGAS ANALISIS:
    - menyebutkan cara mengukur hasil,
    - menyebutkan jangka waktu uji yang wajar.
 5. Berikan ide aktivitas yang relevan dengan profil komunitas (gaming/mabar, pertemanan dan obrolan santai, kreator/streamer, kegiatan sosial/event). Perlakukan semuanya sebagai pilar yang mungkin, bukan bukti bahwa anggota menyukai semuanya. Usulkan validasi minat secara sukarela sebelum kampanye besar.
-6. Berikan strategi pertumbuhan anggota yang etis dan tidak spam. Jangan menyarankan DM massal, mention massal, atau memaksa anggota mengundang teman.
+6. Tentukan deliverable_type untuk setiap prioritas:
+   - NATIVE_POLL hanya jika usulan berupa voting/survei dengan 2–10 pilihan tetap yang dapat diklik pada Discord Poll asli.
+   - TEXT_PUBLICATION untuk pengumuman, pertanyaan terbuka yang meminta komentar, atau instruksi memberi reaksi emoji.
+   - Jangan pernah menyebut pesan "beri ❤️ untuk A / ketik komentar untuk B" sebagai polling native.
+7. Berikan strategi pertumbuhan anggota yang etis dan tidak spam. Jangan menyarankan DM massal, mention massal, atau memaksa anggota mengundang teman.
 7. Sarankan data tambahan yang perlu dikumpulkan pada audit berikutnya agar analisis lebih akurat.
 
 ATURAN KEWENANGAN:
@@ -767,7 +771,8 @@ Skema JSON wajib:
       "tindakan": "langkah konkret yang bisa diusulkan",
       "tujuan": "hasil yang ingin dicapai",
       "cara_ukur": "metrik atau bukti keberhasilan",
-      "durasi_uji": "jangka waktu pengujian"
+      "durasi_uji": "jangka waktu pengujian",
+      "deliverable_type": "NATIVE_POLL atau TEXT_PUBLICATION"
     }
   ],
   "data_tambahan": [
@@ -865,6 +870,11 @@ Skema JSON wajib:
                         "durasi_uji": str(
                             item.get("durasi_uji", "")
                         )[:150],
+                        "deliverable_type": (
+                            "NATIVE_POLL"
+                            if str(item.get("deliverable_type", "")).upper().strip() == "NATIVE_POLL"
+                            else "TEXT_PUBLICATION"
+                        ),
                     })
 
                 else:
@@ -874,6 +884,7 @@ Skema JSON wajib:
                         "tujuan": "",
                         "cara_ukur": "",
                         "durasi_uji": "",
+                        "deliverable_type": "TEXT_PUBLICATION",
                     })
 
         return {
