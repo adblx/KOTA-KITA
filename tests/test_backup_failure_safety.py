@@ -85,3 +85,21 @@ def test_failed_restore_preserves_existing_restore_directory(tmp_path):
         )
     assert marker.read_text(encoding="utf-8") == "intact"
     assert list(destination.iterdir()) == [marker]
+
+def test_tampered_backup_restore_leaves_no_plaintext_or_staging_directory(tmp_path):
+    key = Fernet.generate_key().decode()
+    plaintext = tmp_path / "backup.zip"
+    plaintext.write_bytes(b"private backup contents" * 1024)
+    encrypted = Path(encrypt_file_streaming(str(plaintext), key))
+
+    damaged = bytearray(encrypted.read_bytes())
+    damaged[len(damaged) // 2] ^= 1
+    encrypted.write_bytes(damaged)
+
+    destination = tmp_path / "restored"
+    with pytest.raises(Exception):
+        backup_job.restore_backup(str(encrypted), str(destination), key)
+
+    assert not destination.exists()
+    assert list(tmp_path.glob(".kota-restore-*")) == []
+    assert not list(tmp_path.glob("decrypted-backup.zip*"))
