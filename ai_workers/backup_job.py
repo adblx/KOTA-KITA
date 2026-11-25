@@ -42,6 +42,8 @@ def _run_backup() -> dict:
 
 def _create_backup() -> dict:
     backup_dir = _project_path(config.BACKUP_DIR)
+    if backup_dir.is_symlink():
+        raise RuntimeError("Backup directory must not be a symlink.")
     backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(backup_dir, 0o700)
 
