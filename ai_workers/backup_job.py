@@ -116,6 +116,7 @@ def _create_backup() -> dict:
 
         encrypted = Path(encrypt_file(str(archive), config.BACKUP_ENCRYPTION_KEY))
         os.chmod(encrypted, 0o600)
+        prune_old_files(str(backup_dir), keep=3)
 
         uploaded = []
         if config.DRIVE_ENABLED:
@@ -137,7 +138,6 @@ def _create_backup() -> dict:
             snapshot.unlink(missing_ok=True)
         archive.unlink(missing_ok=True)
 
-    prune_old_files(str(backup_dir), keep=3)
     return result
 
 
