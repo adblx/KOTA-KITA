@@ -741,7 +741,7 @@ TUGAS ANALISIS:
    - TEXT_PUBLICATION untuk pengumuman, pertanyaan terbuka yang meminta komentar, atau instruksi memberi reaksi emoji.
    - Jangan pernah menyebut pesan "beri ❤️ untuk A / ketik komentar untuk B" sebagai polling native.
 7. Berikan strategi pertumbuhan anggota yang etis dan tidak spam. Jangan menyarankan DM massal, mention massal, atau memaksa anggota mengundang teman.
-7. Sarankan data tambahan yang perlu dikumpulkan pada audit berikutnya agar analisis lebih akurat.
+8. Sarankan data tambahan yang perlu dikumpulkan pada audit berikutnya agar analisis lebih akurat.
 
 ATURAN KEWENANGAN:
 - Kamu hanya analis dan pemberi rekomendasi.
