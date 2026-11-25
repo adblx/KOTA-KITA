@@ -16,7 +16,10 @@ from pathlib import Path, PurePosixPath
 from . import config
 from .drive_backup import upload_file
 from .polisi_storage import _validate_pending, _validate_violations
-from .storage import encrypt_file, is_sensitive_file, prune_old_files, snapshot_sqlite
+from .storage import (
+    _STREAM_MAGIC, decrypt_file_streaming, encrypt_file_streaming,
+    is_sensitive_file, prune_old_files, snapshot_sqlite,
+)
 
 
 _BACKUP_LOCK = threading.Lock()
@@ -116,7 +119,9 @@ def _create_backup() -> dict:
                 json.dumps(manifest, ensure_ascii=False, indent=2),
             )
 
-        encrypted = Path(encrypt_file(str(archive), config.BACKUP_ENCRYPTION_KEY))
+        encrypted = Path(
+            encrypt_file_streaming(str(archive), config.BACKUP_ENCRYPTION_KEY)
+        )
         os.chmod(encrypted, 0o600)
         prune_old_files(str(backup_dir), keep=3)
 
@@ -175,11 +180,24 @@ def restore_backup(
         raise FileExistsError("Restore destination must not already exist.")
     target.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".kota-restore-", dir=target.parent))
+    archive_path = staging / "decrypted-backup.zip"
     try:
-        payload = Fernet(encryption_key.encode("utf-8")).decrypt(
-            Path(encrypted_backup).read_bytes()
-        )
-        with zipfile.ZipFile(io.BytesIO(payload)) as bundle:
+        encrypted_path = Path(encrypted_backup)
+        if encrypted_path.is_symlink() or not encrypted_path.is_file():
+            raise FileNotFoundError(str(encrypted_path))
+        with encrypted_path.open("rb") as encrypted_file:
+            is_streaming = encrypted_file.read(len(_STREAM_MAGIC)) == _STREAM_MAGIC
+        if is_streaming:
+            decrypt_file_streaming(
+                str(encrypted_path), encryption_key, str(archive_path)
+            )
+        else:
+            payload = Fernet(encryption_key.encode("utf-8")).decrypt(
+                encrypted_path.read_bytes()
+            )
+            archive_path.write_bytes(payload)
+            os.chmod(archive_path, 0o600)
+        with zipfile.ZipFile(archive_path) as bundle:
             infos = bundle.infolist()
             if len(infos) > _MAX_ARCHIVE_FILES:
                 raise ValueError("Backup archive contains too many entries.")
@@ -279,6 +297,7 @@ def restore_backup(
         if pending_file.exists():
             _validate_pending(json.loads(pending_file.read_text(encoding="utf-8")))
 
+        archive_path.unlink(missing_ok=True)
         os.chmod(staging, 0o700)
         os.rename(staging, target)
         return {"ok": True, "destination": str(target), "databases": databases}
