@@ -89,6 +89,7 @@ def is_sensitive_file(path: Path) -> bool:
     sensitive_names = {
         "token", "tokens", "secret", "secrets", "credentials",
         "credentials.json", "id_rsa", "id_ed25519", "authorized_keys",
+        "service-account.json", "service_account.json",
     }
     sensitive_suffixes = {
         ".key", ".pem", ".p12", ".pfx", ".ppk", ".jks",
@@ -97,7 +98,7 @@ def is_sensitive_file(path: Path) -> bool:
     return (
         name.startswith(".")
         or name in sensitive_names
-        or any(part in name for part in ("secret", "credential", "private_key"))
+        or any(part in name for part in ("secret", "credential", "private_key", "api_key", "apikey", "access-token", "refresh-token"))
         or name.startswith("id_rsa")
         or name.startswith("id_ed25519")
         or suffix in sensitive_suffixes
