@@ -1907,8 +1907,16 @@ Skema JSON wajib:
         self.process_approved_tasks.start()
 
     async def cog_unload(self):
-        self.scheduled_audit.cancel()
-        self.process_approved_tasks.cancel()
+        tasks_to_wait = []
+
+        for loop in (self.scheduled_audit, self.process_approved_tasks):
+            task = loop.get_task()
+            if task is not None:
+                loop.cancel()
+                tasks_to_wait.append(task)
+
+        if tasks_to_wait:
+            await asyncio.gather(*tasks_to_wait, return_exceptions=True)
 
 
 # ============================================================
