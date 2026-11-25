@@ -78,6 +78,28 @@ class BackupSecurityTests(unittest.TestCase):
                 sorted(p.suffix for p in (root / "backups").iterdir()),
                 [".enc"],
             )
+            restored = root / "restored"
+            restore_result = backup_job.restore_backup(
+                str(encrypted_path), str(restored), key
+            )
+            self.assertTrue(restore_result["ok"])
+            self.assertTrue((restored / "state" / "violations.json").is_file())
+            self.assertTrue((restored / "state" / "pending_punishments.json").is_file())
+            for name in ("ai_workers", "camat_exp", "polisi"):
+                restored_db = restored / "databases" / (name + ".sqlite3")
+                with sqlite3.connect(restored_db) as conn:
+                    self.assertEqual(
+                        conn.execute("PRAGMA integrity_check").fetchone()[0],
+                        "ok",
+                    )
+                    self.assertEqual(
+                        conn.execute("SELECT value FROM sample").fetchone()[0],
+                        "preserved",
+                    )
+            with self.assertRaises(FileExistsError):
+                backup_job.restore_backup(
+                    str(encrypted_path), str(restored), key
+                )
 
     def test_backup_job_fails_before_snapshot_when_key_missing(self):
         with patch.object(backup_job.config, "BACKUP_ENCRYPTION_KEY", ""):
