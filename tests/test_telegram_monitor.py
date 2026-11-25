@@ -2,9 +2,9 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
-from telegram_monitor import MonitorStore, check_id_from_ping_url
+from telegram_monitor import MonitorStore, TelegramMonitor, check_id_from_ping_url
 from ai_workers.healthchecks import heartbeat_interval, ping_url_for
 
 
@@ -44,6 +44,26 @@ class TelegramMonitorTests(unittest.TestCase):
             path = Path(temp) / "monitor.sqlite3"
             MonitorStore(path)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+
+class HealthchecksApiMatchingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_matches_healthchecks_by_ping_uuid_and_expected_name(self):
+        with TemporaryDirectory() as temp:
+            settings = {
+                "db_path": Path(temp) / "monitor.sqlite3",
+                "checks": {"Pak Polisi": "Polisi Check"},
+                "check_ids": {"Pak Polisi": "uuid-123"},
+            }
+            monitor = TelegramMonitor(settings)
+            monitor.api_json = AsyncMock(return_value={
+                "checks": [
+                    {"uuid": "uuid-wrong", "name": "Polisi Check", "status": "up"},
+                    {"uuid": "uuid-123", "name": "Nama Salah", "status": "down"},
+                    {"uuid": "uuid-123", "name": "Polisi Check", "status": "up"},
+                ]
+            })
+            matched = await monitor.fetch_checks()
+            self.assertEqual(matched["Pak Polisi"]["status"], "up")
 
 
 class HealthcheckHeartbeatTests(unittest.TestCase):
