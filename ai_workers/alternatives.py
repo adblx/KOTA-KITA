@@ -112,7 +112,7 @@ class AlternativeService:
 
         # 1. Buat alternatif dengan AI.
         try:
-            title, description, method = await self._draft_alternative(
+            title, description, method, deliverable_type = await self._draft_alternative(
                 title=row["title"],
                 description=row["description"],
                 reason=reason,
@@ -133,11 +133,11 @@ class AlternativeService:
             )
 
             method = f"fallback:{type(exc).__name__}"
+            deliverable_type = "TEXT_PUBLICATION"
 
         # 3. Ajukan alternatif untuk persetujuan Owner.
-        # Alternatif dari proposal Manager tetap harus melewati jalur publikasi
-        # yang sama. Tetapkan satu pesan teks agar tidak ada tipe tindakan baru
-        # yang muncul dari respons AI alternatif tanpa penilaian Manager.
+        # Format publikasi ditetapkan eksplisit oleh generator alternatif; fallback
+        # lokal tetap berupa satu pesan teks.
         if (
             row["worker"] == "AI Manager Proposal"
             and "PUBLISH_COMMUNITY_CONTENT" in str(row["description"] or "")
@@ -149,7 +149,7 @@ class AlternativeService:
             ).strip()
             description = (
                 "PUBLISH_COMMUNITY_CONTENT\n"
-                "DELIVERABLE_TYPE=TEXT_PUBLICATION\n"
+                f"DELIVERABLE_TYPE={deliverable_type}\n"
                 + description
             )
 
@@ -216,7 +216,7 @@ class AlternativeService:
         description: str,
         reason: str,
         attempt: int,
-    ) -> tuple[str, str, str]:
+    ) -> tuple[str, str, str, str]:
 
         
         system = (
@@ -238,10 +238,14 @@ class AlternativeService:
             "7. Alternatif harus benar-benar menjawab alasan penolakan, "
             "bukan sekadar mengganti judul atau kalimat.\n"
             "8. Sertakan tujuan, perubahan alternatif, risiko/biaya, "
-            "dan keputusan yang masih dibutuhkan dari Owner.\n\n"
+            "dan keputusan yang masih dibutuhkan dari Owner.\n"
+            "9. Isi deliverable_type dengan NATIVE_POLL hanya jika alternatif "
+            "benar-benar berupa polling Discord dengan pilihan jawaban tetap; "
+            "selain itu TEXT_PUBLICATION.\n\n"
 
             "Jawab hanya dengan JSON valid tanpa Markdown, menggunakan format:\n"
-            '{"title":"Judul alternatif","description":"Deskripsi alternatif"}'
+            '{"title":"Judul alternatif","description":"Deskripsi alternatif",'
+            '"deliverable_type":"NATIVE_POLL atau TEXT_PUBLICATION"}'
         )
 
 
@@ -381,6 +385,11 @@ class AlternativeService:
         new_description = str(
             data.get("description", "")
         ).strip()[:3500]
+        deliverable_type = (
+            "NATIVE_POLL"
+            if str(data.get("deliverable_type", "")).upper().strip() == "NATIVE_POLL"
+            else "TEXT_PUBLICATION"
+        )
 
         if len(new_title) < 4:
             raise ValueError(
@@ -392,7 +401,7 @@ class AlternativeService:
                 "Deskripsi alternatif dari model tidak lengkap"
             )
 
-        return new_title, new_description, method
+        return new_title, new_description, method, deliverable_type
 
     @staticmethod
     def _fallback(
