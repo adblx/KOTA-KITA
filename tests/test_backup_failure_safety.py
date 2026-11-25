@@ -103,3 +103,45 @@ def test_tampered_backup_restore_leaves_no_plaintext_or_staging_directory(tmp_pa
     assert not destination.exists()
     assert list(tmp_path.glob(".kota-restore-*")) == []
     assert not list(tmp_path.glob("decrypted-backup.zip*"))
+
+@pytest.mark.parametrize(
+    ("filename", "contents"),
+    [
+        ("violations.json", "{broken json"),
+        ("violations.json", '{"not-a-user-id": []}'),
+        ("pending_punishments.json", '{"not": "a list"}'),
+    ],
+)
+def test_backup_rejects_invalid_legacy_state_and_cleans_temporary_files(
+    tmp_path, filename, contents
+):
+    data = tmp_path / "data"
+    data.mkdir()
+    for name in ("ai_workers.sqlite3", "camat_exp.sqlite3", "polisi.sqlite3"):
+        with sqlite3.connect(data / name) as conn:
+            conn.execute("CREATE TABLE sample (value TEXT)")
+            conn.execute("INSERT INTO sample VALUES ('original')")
+
+    (tmp_path / filename).write_text(contents, encoding="utf-8")
+    (tmp_path / "reports").mkdir()
+
+    with patch.multiple(
+        backup_job.config,
+        PROJECT_ROOT=tmp_path,
+        DB_PATH="data/ai_workers.sqlite3",
+        CAMAT_EXP_DB_PATH="data/camat_exp.sqlite3",
+        POLISI_DB_PATH="data/polisi.sqlite3",
+        TELEGRAM_MONITOR_DB_PATH="data/telegram_monitor.sqlite3",
+        BACKUP_DIR="backups",
+        REPORTS_DIR="reports",
+        BACKUP_ENCRYPTION_KEY=Fernet.generate_key().decode(),
+        DRIVE_ENABLED=False,
+    ):
+        with pytest.raises(ValueError, match="invalid legacy state file"):
+            backup_job._run_backup()
+
+    assert list((tmp_path / "backups").iterdir()) == []
+    for name in ("ai_workers.sqlite3", "camat_exp.sqlite3", "polisi.sqlite3"):
+        with sqlite3.connect(data / name) as conn:
+            assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            assert conn.execute("SELECT value FROM sample").fetchone()[0] == "original"
