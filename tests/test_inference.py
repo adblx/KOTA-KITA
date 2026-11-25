@@ -84,6 +84,18 @@ class InferenceClientTests(unittest.IsolatedAsyncioTestCase):
             "CLOUDFLARE_MODEL": "@cf/google/gemma-4-26b-a4b-it",
         }
 
+    async def test_legacy_gemini_openai_suffix_is_normalized(self):
+        client = InferenceClient(
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+            api_key="primary-test-key",
+            model="gemini-3.8-flash",
+            timeout=2,
+        )
+        self.assertEqual(
+            client.primary["base_url"],
+            "https://generativelanguage.googleapis.com/v1beta",
+        )
+
     async def test_primary_success_does_not_attempt_fallback(self):
         transport = FakeTransport([(200, GEMINI_SUCCESS)])
         client = self.primary()
