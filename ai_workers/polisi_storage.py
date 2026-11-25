@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -55,6 +56,11 @@ def _connect(path: Path):
         with conn:
             yield conn
     finally:
+        if os.name == "posix":
+            for suffix in ("", "-wal", "-shm"):
+                candidate = Path(str(path) + suffix)
+                if candidate.exists():
+                    os.chmod(candidate, 0o600)
         conn.close()
 
 
