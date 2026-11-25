@@ -1,5 +1,6 @@
 """Encrypted full-system backup for persistent KOTA KITA data."""
 import asyncio
+import io
 import json
 import os
 import shutil
@@ -130,7 +131,7 @@ def restore_backup(encrypted_backup: str, destination: str, encryption_key: str)
         payload = Fernet(encryption_key.encode("utf-8")).decrypt(
             Path(encrypted_backup).read_bytes()
         )
-        with zipfile.ZipFile(__import__("io").BytesIO(payload)) as bundle:
+        with zipfile.ZipFile(io.BytesIO(payload)) as bundle:
             names = set(bundle.namelist())
             if "manifest.json" not in names:
                 raise ValueError("Backup manifest is missing.")
@@ -143,7 +144,7 @@ def restore_backup(encrypted_backup: str, destination: str, encryption_key: str)
 
             for info in bundle.infolist():
                 relative = PurePosixPath(info.filename)
-                if relative.is_absolute() or ".." in relative.parts or "\\\\" in info.filename:
+                if relative.is_absolute() or ".." in relative.parts or "\\" in info.filename:
                     raise ValueError("Unsafe path in backup archive.")
                 if (info.external_attr >> 16) & 0o170000 == 0o120000:
                     raise ValueError("Symbolic links are not allowed in backup archives.")
