@@ -86,8 +86,7 @@ def _run_backup() -> dict:
         if config.DRIVE_ENABLED:
             uploaded.append(upload_file(str(encrypted)))
 
-        prune_old_files(str(backup_dir), keep=3)
-        return {
+        result = {
             "ok": True,
             "backup_file": encrypted.name,
             "database_count": len(snapshots),
@@ -99,6 +98,9 @@ def _run_backup() -> dict:
         for _, snapshot in snapshots:
             snapshot.unlink(missing_ok=True)
         archive.unlink(missing_ok=True)
+
+    prune_old_files(str(backup_dir), keep=3)
+    return result
 
 
 async def create_and_upload_backup() -> dict:
