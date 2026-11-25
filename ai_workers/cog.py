@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -245,8 +246,11 @@ class AIWorkerCog(commands.Cog):
         if not self.monitor_marketing_reports.is_running():
             self.monitor_marketing_reports.start()
 
-    def cog_unload(self) -> None:
-        self.monitor_marketing_reports.cancel()
+    async def cog_unload(self) -> None:
+        task = self.monitor_marketing_reports.get_task()
+        if task is not None:
+            self.monitor_marketing_reports.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     # ==================================================
     # HELPERS
