@@ -1579,9 +1579,9 @@ Skema JSON wajib:
             )
 
         except Exception as exc:
-            logging.exception(
-                "Pemrosesan tugas Marketing gagal: %s",
-                task_id,
+            logging.error(
+                "Pemrosesan tugas Marketing gagal: task=%s error_type=%s",
+                task_id, type(exc).__name__,
             )
 
             # Hanya lepaskan reservasi jika Discord belum mengembalikan pesan.
