@@ -21,7 +21,8 @@ def _run_backup() -> dict:
         raise RuntimeError("Backup encryption key is required; no backup was created.")
 
     backup_dir = _project_path(config.BACKUP_DIR)
-    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(backup_dir, 0o700)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     archive = backup_dir / ("kota-kita-full-" + stamp + ".zip")
     snapshots = []
@@ -38,6 +39,7 @@ def _run_backup() -> dict:
     try:
         for label, db_path in databases:
             snapshot = Path(snapshot_sqlite(str(db_path), str(backup_dir), label))
+            os.chmod(snapshot, 0o600)
             snapshots.append((label, snapshot))
 
         with zipfile.ZipFile(
