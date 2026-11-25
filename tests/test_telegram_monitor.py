@@ -99,7 +99,7 @@ class MissingHealthchecksTests(unittest.IsolatedAsyncioTestCase):
                 "checks": [{"name": "Polisi Check", "status": "up"}]
             })
             monitor.send_alert = AsyncMock()
-            await asyncio.to_thread(monitor.store.update_status, "Pak Polisi", "unknown", None)
+            monitor.store.update_status("Pak Polisi", "unknown", None)
 
             await monitor.monitor_once()
 
