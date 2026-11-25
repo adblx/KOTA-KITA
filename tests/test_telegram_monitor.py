@@ -51,19 +51,19 @@ class HealthchecksApiMatchingTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as temp:
             settings = {
                 "db_path": Path(temp) / "monitor.sqlite3",
-                "checks": {"Pak Polisi": "Polisi Check"},
-                "check_ids": {"Pak Polisi": "uuid-123"},
+                "checks": {"Pak Polisi": "Polisi Check", "Pak Camat": "Camat Check"},
             }
             monitor = TelegramMonitor(settings)
             monitor.api_json = AsyncMock(return_value={
                 "checks": [
-                    {"uuid": "uuid-wrong", "name": "Polisi Check", "status": "up"},
-                    {"uuid": "uuid-123", "name": "Nama Salah", "status": "down"},
-                    {"uuid": "uuid-123", "name": "Polisi Check", "status": "up"},
+                    {"name": "Polisi Check", "status": "up"},
+                    {"name": "Camat Check", "status": "down"},
+                    {"name": "Camat Check", "status": "up"},
                 ]
             })
             matched = await monitor.fetch_checks()
             self.assertEqual(matched["Pak Polisi"]["status"], "up")
+            self.assertNotIn("Pak Camat", matched)
 
 
 class HealthcheckHeartbeatTests(unittest.TestCase):
