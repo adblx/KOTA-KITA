@@ -13,6 +13,8 @@ import discord
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
+from ai_workers import polisi_storage
+
 # Folder utama Kota Kita. Semua credential dan ID Discord dibaca dari .env.
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env", override=False)
@@ -30,7 +32,10 @@ JAIL_CHANNEL_ID = required_id("POLISI_JAIL_CHANNEL_ID")
 ANNOUNCE_CHANNEL_ID = required_id("POLISI_ANNOUNCE_CHANNEL_ID")
 
 VIOLATIONS_FILE = BASE_DIR / "violations.json"
-PENDING_FILE = BASE_DIR / "pending_punishments.json"
+PENDING_FILE = BASE_DIR / "pending_punishments.json"  # one-time migration source
+POLISI_DB_PATH = Path(os.getenv("POLISI_DB_PATH", "data/polisi.sqlite3"))
+if not POLISI_DB_PATH.is_absolute():
+    POLISI_DB_PATH = BASE_DIR / POLISI_DB_PATH
 
 TOKEN = os.getenv("POLISI_TOKEN", "").strip()
 if not TOKEN:
@@ -48,32 +53,22 @@ except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
 if not isinstance(KEYWORDS, dict):
     raise RuntimeError("Konfigurasi keyword Polisi harus berupa objek JSON.")
 
-if VIOLATIONS_FILE.exists():
-    with open(VIOLATIONS_FILE, "r", encoding="utf-8") as f:
-        user_violations = json.load(f)
-else:
-    user_violations = {}
-
-if PENDING_FILE.exists():
-    with open(PENDING_FILE, "r", encoding="utf-8") as f:
-        pending_punishments = json.load(f)
-else:
-    pending_punishments = []
-
-
-def save_json(path, data):
-    temp = path.with_suffix(".tmp")
-    with open(temp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-    os.replace(temp, path)
+try:
+    user_violations, pending_punishments = polisi_storage.load_state(
+        POLISI_DB_PATH, VIOLATIONS_FILE, PENDING_FILE
+    )
+except (OSError, ValueError, json.JSONDecodeError) as exc:
+    raise RuntimeError(
+        "Data Pak Polisi gagal dimuat/migrasi; bot dihentikan agar data tidak hilang."
+    ) from exc
 
 
 def save_violations():
-    save_json(VIOLATIONS_FILE, user_violations)
+    polisi_storage.save_violations(POLISI_DB_PATH, user_violations)
 
 
 def save_pending():
-    save_json(PENDING_FILE, pending_punishments)
+    polisi_storage.save_pending(POLISI_DB_PATH, pending_punishments)
 
 
 def get_total_points(user_id):
@@ -448,8 +443,7 @@ async def tes_polisi(ctx):
         ("Channel pengumuman kota", announce is not None),
         ("Channel penjara", jail is not None),
         ("Role 🔒narapidana", jail_role is not None),
-        ("File data pelanggaran", True),
-        ("File hukuman tertunda", True),
+        ("Database data Polisi", POLISI_DB_PATH.is_file()),
     ]
 
     lines = [
@@ -478,10 +472,8 @@ async def tes_polisi(ctx):
         "| 6+ | Ban permanen |",
         "",
         "**3. Pemeriksaan penyimpanan**",
-        f"📁 `violations.json`: "
-        f"{'Ada' if VIOLATIONS_FILE.exists() else 'Belum dibuat'}",
-        f"📁 `pending_punishments.json`: "
-        f"{'Ada' if PENDING_FILE.exists() else 'Belum dibuat'}",
+        f"🗄️ `polisi.sqlite3`: "
+        f"{'Ada' if POLISI_DB_PATH.is_file() else 'Belum dibuat'}",
         "",
         "⚠️ **MODE SIMULASI**",
         "Tidak ada anggota yang dihukum, tidak ada poin yang diubah,",
