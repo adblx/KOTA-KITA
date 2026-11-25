@@ -145,3 +145,51 @@ def test_backup_rejects_invalid_legacy_state_and_cleans_temporary_files(
         with sqlite3.connect(data / name) as conn:
             assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             assert conn.execute("SELECT value FROM sample").fetchone()[0] == "original"
+
+
+def _configure_backup_paths(monkeypatch, root, key):
+    monkeypatch.setattr(backup_job.config, "PROJECT_ROOT", root)
+    monkeypatch.setattr(backup_job.config, "DB_PATH", "data/ai_workers.sqlite3")
+    monkeypatch.setattr(backup_job.config, "CAMAT_EXP_DB_PATH", "data/camat_exp.sqlite3")
+    monkeypatch.setattr(backup_job.config, "POLISI_DB_PATH", "data/polisi.sqlite3")
+    monkeypatch.setattr(backup_job.config, "TELEGRAM_MONITOR_DB_PATH", "data/telegram_monitor.sqlite3")
+    monkeypatch.setattr(backup_job.config, "BACKUP_DIR", "backups")
+    monkeypatch.setattr(backup_job.config, "REPORTS_DIR", "reports")
+    monkeypatch.setattr(backup_job.config, "BACKUP_ENCRYPTION_KEY", key)
+    monkeypatch.setattr(backup_job.config, "DRIVE_ENABLED", False)
+
+
+def _create_required_databases(root):
+    data = root / "data"
+    data.mkdir(exist_ok=True)
+    for name in ("ai_workers.sqlite3", "camat_exp.sqlite3", "polisi.sqlite3"):
+        with sqlite3.connect(data / name) as conn:
+            conn.execute("CREATE TABLE sample (value TEXT)")
+            conn.execute("INSERT INTO sample VALUES ('ok')")
+
+
+def test_backup_rejects_report_paths_that_restore_would_reject(tmp_path, monkeypatch):
+    _create_required_databases(tmp_path)
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "bad:name.txt").write_text("report", encoding="utf-8")
+    _configure_backup_paths(monkeypatch, tmp_path, Fernet.generate_key().decode())
+
+    with pytest.raises(ValueError, match="Unsafe path"):
+        backup_job._run_backup()
+
+    assert list((tmp_path / "backups").iterdir()) == []
+
+
+def test_backup_rejects_more_entries_than_restore_allows(tmp_path, monkeypatch):
+    _create_required_databases(tmp_path)
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    for index in range(4997):
+        (reports / f"report-{index}.txt").write_text("x", encoding="utf-8")
+    _configure_backup_paths(monkeypatch, tmp_path, Fernet.generate_key().decode())
+
+    with pytest.raises(ValueError, match="more files than restore allows"):
+        backup_job._run_backup()
+
+    assert list((tmp_path / "backups").iterdir()) == []
