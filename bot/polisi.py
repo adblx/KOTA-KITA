@@ -250,35 +250,16 @@ async def on_ready():
     if not process_pending_punishments.is_running():
         process_pending_punishments.start()
 
+    # Lakukan koneksi awal sebelum loop pemeliharaan dimulai.
+    # Saat reconnect berikutnya, loop yang sudah berjalan menangani pemulihan,
+    # sehingga on_ready tidak bersaing dengan loop untuk koneksi voice yang sama.
     if not maintain_police_voice.is_running():
-        maintain_police_voice.start()
-
-    channel = bot.get_channel(VOICE_CHANNEL_ID)
-
-    if channel is None:
         try:
-            channel = await bot.fetch_channel(VOICE_CHANNEL_ID)
-        except discord.HTTPException as e:
-            print(f"Gagal menemukan voice channel: {e}")
-            return
+            await ensure_police_voice()
+        except (discord.DiscordException, asyncio.TimeoutError, OSError):
+            logging.exception("Gagal melakukan koneksi awal voice Pak Polisi.")
 
-    if not isinstance(channel, discord.VoiceChannel):
-        print("ID tersebut bukan voice channel.")
-        return
-
-    voice = channel.guild.voice_client
-
-    try:
-        if voice and voice.is_connected():
-            if voice.channel.id != channel.id:
-                await voice.move_to(channel)
-        else:
-            await channel.connect(self_deaf=True, self_mute=True)
-
-        print(f"Berhasil join voice: {channel.name}")
-
-    except (discord.HTTPException, asyncio.TimeoutError) as e:
-        print(f"Gagal join voice: {e}")
+        maintain_police_voice.start()
 
 
 @bot.event
