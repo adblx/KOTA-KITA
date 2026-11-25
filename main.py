@@ -72,14 +72,21 @@ async def backup_loop() -> None:
 
 async def run_heartbeat(label: str, client) -> None:
     """Keep optional monitoring failures outside the bot lifecycle."""
-    try:
-        from ai_workers.healthchecks import heartbeat_loop
+    while not client.is_closed():
+        try:
+            from ai_workers.healthchecks import heartbeat_loop
 
-        await heartbeat_loop(label, client)
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        logging.exception("Healthchecks gagal untuk %s; bot tetap berjalan.", label)
+            await heartbeat_loop(label, client)
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.exception(
+                "Healthchecks gagal untuk %s; bot tetap berjalan. "
+                "Heartbeat akan dicoba kembali.",
+                label,
+            )
+            await asyncio.sleep(30)
 
 
 def create_bot(label: str, restarting: bool = False):

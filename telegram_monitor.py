@@ -363,7 +363,7 @@ class TelegramMonitor:
                         f"Last ping: {row['last_ping'] or 'belum ada'}\n"
                         f"Diperbarui: {row['updated_at']}"
                     )
-        elif command == "/history":
+        elif command in {"/history", "/riwayat"}:
             limit = 10
             if len(parts) > 1:
                 try:
@@ -382,7 +382,7 @@ class TelegramMonitor:
                 "KOTA KITA Monitor\n"
                 "/status — status empat bot\n"
                 "/detail polisi|camat|manager|marketing — detail bot\n"
-                "/history [1-30] — riwayat perubahan status"
+                "/riwayat [1-30] — riwayat perubahan status"
             )
 
         if reply:

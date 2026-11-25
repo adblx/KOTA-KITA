@@ -126,6 +126,30 @@ class HealthcheckHeartbeatTests(unittest.TestCase):
 
 
 class TelegramUpdateProcessingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_riwayat_command_alias_returns_status_history(self):
+        with TemporaryDirectory() as temp:
+            monitor = TelegramMonitor({
+                "db_path": Path(temp) / "monitor.sqlite3",
+                "owner_id": 1,
+                "chat_id": 2,
+                "checks": {},
+            })
+            monitor.store.update_status("Pak Polisi", "up", "2026-11-25T00:00:00Z")
+            monitor.store.update_status("Pak Polisi", "down", None)
+            monitor.telegram = AsyncMock()
+
+            await monitor.handle_update({
+                "message": {
+                    "from": {"id": 1},
+                    "chat": {"id": 2},
+                    "text": "/riwayat 5",
+                }
+            })
+
+            monitor.telegram.assert_awaited_once()
+            self.assertIn("Pak Polisi", monitor.telegram.await_args.args[1]["text"])
+            self.assertIn("DOWN", monitor.telegram.await_args.args[1]["text"])
+
     async def test_offset_is_not_advanced_when_handler_fails(self):
         with TemporaryDirectory() as temp:
             monitor = TelegramMonitor({

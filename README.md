@@ -23,7 +23,7 @@ Create four separate Healthchecks.io checks named Pak Polisi, Pak Camat, AI Mana
 The Discord supervisor sends a heartbeat only while the corresponding bot is ready. The standalone Telegram process reads check status from the Healthchecks.io API and sends DOWN/RECOVERED alerts to the configured chat. Owner commands are restricted to the configured Owner ID and chat:
 - `/status`
 - `/detail polisi|camat|manager|marketing`
-- `/history [1-30]`
+- `/riwayat [1-30]` (alias `/history`)
 
 The monitor stores only status transitions and its Telegram update offset. It does not store group conversations. Its SQLite database is included in encrypted full-system backups when present.
 

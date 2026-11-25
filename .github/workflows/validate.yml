@@ -31,7 +31,55 @@ jobs:
           python -m pip install -r requirements.txt pytest
 
       - name: Compile Python files
-        run: python -m compileall -q main.py bot ai_workers
+        run: python -m compileall -q main.py telegram_monitor.py bot ai_workers
 
       - name: Run test suite
         run: python -m pytest -q
+
+      - name: Build clean runtime packages
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile, ZIP_DEFLATED
+
+          root = Path(".")
+          dist = root / "dist"
+          dist.mkdir(exist_ok=True)
+
+          def add_path(bundle, relative_path):
+              path = root / relative_path
+              if path.is_file():
+                  bundle.write(path, path.as_posix())
+                  return
+              for item in path.rglob("*"):
+                  if not item.is_file():
+                      continue
+                  if any(part in {".git", "__pycache__", ".venv", "venv", "data"} for part in item.parts):
+                      continue
+                  if item.suffix in {".pyc", ".pyo"}:
+                      continue
+                  bundle.write(item, item.as_posix())
+
+          packages = {
+              "kota-kita-discord-runtime.zip": (
+                  "main.py", "requirements.txt", "env.example", "README.md",
+                  "bot", "ai_workers", "assets",
+              ),
+              "kota-kita-telegram-monitor.zip": (
+                  "telegram_monitor.py", "requirements-telegram-monitor.txt",
+                  "env.example", "README.md",
+              ),
+          }
+          for filename, paths in packages.items():
+              with ZipFile(dist / filename, "w", ZIP_DEFLATED) as bundle:
+                  for path in paths:
+                      add_path(bundle, path)
+          PY
+
+      - name: Upload runtime packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: kota-kita-runtime-packages
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 7

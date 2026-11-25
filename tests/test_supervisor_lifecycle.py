@@ -158,6 +158,19 @@ class SupervisorLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(calls, 2)
 
+    async def test_heartbeat_retries_after_unexpected_failure(self):
+        client = FakeClient()
+        heartbeat = AsyncMock(side_effect=[RuntimeError("temporary"), asyncio.CancelledError()])
+        with (
+            patch("ai_workers.healthchecks.heartbeat_loop", new=heartbeat),
+            patch("main.asyncio.sleep", new=AsyncMock()) as sleep,
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await main.run_heartbeat("AI Manager", client)
+
+        self.assertEqual(heartbeat.await_count, 2)
+        sleep.assert_awaited_once_with(30)
+
     async def test_one_cancelled_supervisor_does_not_cancel_the_other_three(self):
         labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
         shutdown_event = asyncio.Event()
