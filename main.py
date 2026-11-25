@@ -8,6 +8,7 @@ from pathlib import Path
 import discord
 from dotenv import load_dotenv
 
+from ai_workers.backup_job import create_and_upload_backup
 from ai_workers.healthchecks import heartbeat_loop
 
 ROOT = Path(__file__).resolve().parent
@@ -20,6 +21,33 @@ logging.basicConfig(
 
 ACTIVE_CLIENTS = {}
 ACTIVE_TOKENS = {}
+BACKUP_INITIAL_DELAY_SECONDS = 300
+BACKUP_INTERVAL_SECONDS = 24 * 60 * 60
+BACKUP_RETRY_SECONDS = 60 * 60
+
+
+async def backup_loop() -> None:
+    """Create one encrypted backup daily; retry hourly after failures."""
+    await asyncio.sleep(BACKUP_INITIAL_DELAY_SECONDS)
+    while True:
+        try:
+            result = await create_and_upload_backup()
+            logging.info(
+                "Backup KOTA KITA berhasil: file=%s database=%s drive_upload=%s",
+                result["backup_file"],
+                result["database_count"],
+                result["uploaded_count"],
+            )
+            delay = BACKUP_INTERVAL_SECONDS
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.exception(
+                "Backup KOTA KITA gagal. Tidak ada file plaintext yang boleh "
+                "dianggap sebagai backup; akan dicoba kembali dalam satu jam."
+            )
+            delay = BACKUP_RETRY_SECONDS
+        await asyncio.sleep(delay)
 
 
 def create_bot(label: str, restarting: bool = False):
@@ -96,7 +124,6 @@ async def supervise_bot(label: str) -> None:
         except asyncio.CancelledError:
             raise
         except Exception:
-            # Configuration and import failures are permanent until corrected.
             return
 
         if token in ACTIVE_TOKENS.values():
@@ -184,14 +211,15 @@ async def main() -> None:
         asyncio.create_task(supervise_bot(label), name=f"supervisor:{label}")
         for label in labels
     ]
+    backup_task = asyncio.create_task(backup_loop(), name="daily-backup")
 
     try:
-        await asyncio.gather(*tasks)
+        await asyncio.gather(*tasks, backup_task)
     finally:
-        for task in tasks:
+        for task in (*tasks, backup_task):
             if not task.done():
                 task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, backup_task, return_exceptions=True)
 
         clients = list(ACTIVE_CLIENTS.items())
         await asyncio.gather(
