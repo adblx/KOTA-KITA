@@ -138,6 +138,26 @@ class SupervisorLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(duplicate.is_closed())
         self.assertTrue(replacement.is_closed())
 
+    async def test_unexpected_supervisor_cancellation_is_retried_locally(self):
+        shutdown_event = asyncio.Event()
+        calls = 0
+
+        async def cancel_supervisor(label):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                shutdown_event.set()
+            raise asyncio.CancelledError
+
+        with (
+            patch("main.supervise_bot", side_effect=cancel_supervisor),
+            patch("main.asyncio.sleep", new=AsyncMock()),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await main.guarded_supervisor("AI Manager", shutdown_event)
+
+        self.assertEqual(calls, 2)
+
     def test_retry_delay_is_bounded(self):
         self.assertEqual(main.retry_delay(0), 5)
         self.assertEqual(main.retry_delay(1), 10)
