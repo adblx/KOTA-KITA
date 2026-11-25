@@ -1,22 +1,11 @@
-
-"""Async Gemini Native API adapter.
-
-All InferenceClient instances share one request gate per asyncio event loop.
-Preserves the existing chat() interface for Manager and Marketing.
-"""
-
+"""Ordered free-provider inference with one attempt per provider."""
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
-import random
-import threading
-from dataclasses import dataclass
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
+import os
 from urllib.parse import quote
-from weakref import WeakKeyDictionary
 
 import aiohttp
 
@@ -24,454 +13,193 @@ from . import config
 
 
 class InferenceUnavailable(RuntimeError):
-    """Raised when Gemini cannot return a usable response."""
+    def __init__(self, message: str, failures: list[dict] | None = None):
+        super().__init__(message)
+        self.failures = failures or []
 
 
-@dataclass
-class _LoopCoordinator:
-    lock: asyncio.Lock
-    next_request_at: float = 0.0
-
-
-_COORDINATORS: WeakKeyDictionary = WeakKeyDictionary()
-_COORDINATORS_GUARD = threading.Lock()
-
-
-def _coordinator_for_current_loop() -> _LoopCoordinator:
-    loop = asyncio.get_running_loop()
-
-    with _COORDINATORS_GUARD:
-        coordinator = _COORDINATORS.get(loop)
-
-        if coordinator is None:
-            coordinator = _LoopCoordinator(
-                lock=asyncio.Lock()
-            )
-            _COORDINATORS[loop] = coordinator
-
-        return coordinator
-
-
-def _retry_after_seconds(value: str | None) -> float | None:
-    if not value:
-        return None
-
-    try:
-        return max(0.0, float(value.strip()))
-    except (TypeError, ValueError):
-        pass
-
-    try:
-        retry_at = parsedate_to_datetime(value)
-
-        if retry_at.tzinfo is None:
-            retry_at = retry_at.replace(tzinfo=timezone.utc)
-
-        return max(
-            0.0,
-            (retry_at - datetime.now(timezone.utc)).total_seconds()
-        )
-
-    except (TypeError, ValueError, OverflowError):
-        return None
-
-
-def _provider_error_summary(
-    response_text: str,
-    api_key: str = "",
-) -> str:
-    try:
-        payload = json.loads(response_text)
-    except (TypeError, ValueError):
-        payload = None
-
-    error = None
-
-    if isinstance(payload, dict):
-        error = payload.get("error")
-
-    if isinstance(error, dict):
-        parts = []
-
-        for key in ("code", "status", "message"):
-            value = error.get(key)
-
-            if value is not None:
-                parts.append(f"{key}={value}")
-
-        summary = " | ".join(parts)
-
-    else:
-        summary = (
-            response_text.strip()[:700]
-            or "(empty provider response)"
-        )
-
-    if api_key:
-        summary = summary.replace(api_key, "[REDACTED]")
-
-    return summary[:1000]
+# Order is a project decision: Gemini primary, then seven free alternatives.
+FALLBACK_PROVIDERS = (
+    ("Groq", "GROQ"),
+    ("Mistral AI", "MISTRAL"),
+    ("Cloudflare Workers AI", "CLOUDFLARE"),
+    ("OpenRouter", "OPENROUTER"),
+    ("Cohere", "COHERE"),
+    ("SambaNova", "SAMBANOVA"),
+    ("NVIDIA NIM", "NVIDIA"),
+)
+FALLBACK_DELAY_SECONDS = 10
 
 
 class InferenceClient:
+    """Try each configured provider once, in the approved order."""
 
-    RETRY_DELAYS = (5, 15, 30)
-    MAX_ATTEMPTS = len(RETRY_DELAYS) + 1
+    def __init__(self, base_url=None, api_key=None, model=None, timeout=None):
+        self.primary = {
+            "name": "Google Gemini",
+            "kind": "gemini",
+            "base_url": (base_url or config.INFERENCE_BASE_URL).rstrip("/"),
+            "api_key": config.INFERENCE_API_KEY if api_key is None else api_key,
+            "model": model or config.INFERENCE_MODEL,
+        }
+        self.timeout = timeout or config.INFERENCE_TIMEOUT_SECONDS
+        self.last_provider = None
+        self.last_failures: list[dict] = []
 
-    REQUEST_MIN_INTERVAL_SECONDS = 2.0
-    MAX_RETRY_AFTER_SECONDS = 300.0
+    @staticmethod
+    def _provider_configs():
+        providers = []
+        for name, prefix in FALLBACK_PROVIDERS:
+            base = os.getenv(f"{prefix}_BASE_URL", "").strip().rstrip("/")
+            key = os.getenv(f"{prefix}_API_KEY", "").strip()
+            model = os.getenv(f"{prefix}_MODEL", "").strip()
+            if prefix == "CLOUDFLARE":
+                account = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+                if not base and account:
+                    base = (
+                        "https://api.cloudflare.com/client/v4/accounts/"
+                        f"{account}/ai/v1"
+                    )
+            providers.append({
+                "name": name, "kind": "openai",
+                "base_url": base, "api_key": key, "model": model,
+            })
+        return providers
 
-    RETRYABLE_STATUS = {
-        408, 429, 500, 502, 503, 504
-    }
+    async def _request(self, provider, system, user, max_tokens, json_mode):
+        if not provider["base_url"] or not provider["model"] or not provider["api_key"]:
+            missing = [
+                key for key in ("base_url", "api_key", "model")
+                if not provider[key]
+            ]
+            raise RuntimeError("Konfigurasi belum lengkap: " + ", ".join(missing))
+        if not provider["base_url"].startswith("https://"):
+            raise RuntimeError("Endpoint wajib menggunakan HTTPS")
 
-    def __init__(
-        self,
-        base_url: str | None = None,
-        api_key: str | None = None,
-        model: str | None = None,
-        timeout: float | None = None,
-    ):
-        self.base_url = (
-            base_url or config.INFERENCE_BASE_URL
-        ).rstrip("/")
-
-        self.api_key = (
-            api_key
-            if api_key is not None
-            else config.INFERENCE_API_KEY
-        )
-
-        self.model = model or config.INFERENCE_MODEL
-
-        self.timeout = (
-            timeout
-            if timeout is not None
-            else config.INFERENCE_TIMEOUT_SECONDS
-        )
-
-    async def _post_serialized(
-        self,
-        session: aiohttp.ClientSession,
-        url: str,
-        headers: dict[str, str],
-        payload: dict,
-    ) -> tuple[int, str, dict[str, str]]:
-
-        coordinator = _coordinator_for_current_loop()
-        loop = asyncio.get_running_loop()
-
-        async with coordinator.lock:
-
-            wait = max(
-                0.0,
-                coordinator.next_request_at - loop.time()
-            )
-
-            if wait:
-                await asyncio.sleep(wait)
-
-            coordinator.next_request_at = (
-                loop.time() + self.REQUEST_MIN_INTERVAL_SECONDS
-            )
-
-            async with session.post(
-                url,
-                headers=headers,
-                json=payload,
-            ) as response:
-
-                response_text = await response.text()
-
-                return (
-                    response.status,
-                    response_text,
-                    dict(response.headers),
+        timeout = aiohttp.ClientTimeout(total=self.timeout)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            if provider["kind"] == "gemini":
+                endpoint = (
+                    f"{provider['base_url']}/models/"
+                    f"{quote(provider['model'].removeprefix('models/'), safe='-_.')}:generateContent"
                 )
-
-    async def _sleep_before_retry(
-        self,
-        delay: float,
-    ) -> None:
-        await asyncio.sleep(delay)
-
-    def _retry_delay(
-        self,
-        attempt: int,
-        response_headers: dict[str, str] | None = None,
-    ) -> float:
-
-        base_delay = float(self.RETRY_DELAYS[attempt])
-
-        retry_after = None
-
-        if response_headers:
-            retry_after = _retry_after_seconds(
-                response_headers.get("Retry-After")
-                or response_headers.get("retry-after")
-            )
-
-        if retry_after is not None:
-            return min(
-                self.MAX_RETRY_AFTER_SECONDS,
-                max(base_delay, retry_after),
-            )
-
-        jitter = random.uniform(
-            0.0,
-            min(5.0, base_delay * 0.25)
-        )
-
-        return base_delay + jitter
-
-    async def chat(
-        self,
-        system: str,
-        user: str,
-        max_tokens: int | None = None,
-        *,
-        json_mode: bool = True,
-    ) -> str:
-
-        if not self.base_url or not self.model:
-            raise InferenceUnavailable(
-                "Gemini endpoint/model is not configured"
-            )
-
-        if not self.base_url.startswith("https://"):
-            raise InferenceUnavailable(
-                "Gemini endpoint must use HTTPS"
-            )
-
-        if not self.api_key:
-            raise InferenceUnavailable(
-                "Gemini API key is not configured"
-            )
-
-        token_limit = (
-            max_tokens
-            if max_tokens is not None
-            else config.INFERENCE_MAX_TOKENS
-        )
-
-        token_limit = max(
-            64,
-            min(4096, int(token_limit))
-        )
-
-        model_name = self.model.removeprefix("models/")
-
-        endpoint = (
-            f"{self.base_url}/models/"
-            f"{quote(model_name, safe='-_.')}:generateContent"
-        )
-
-        headers = {
-            "Content-Type": "application/json",
-            "x-goog-api-key": self.api_key,
-        }
-
-        payload = {
-            "systemInstruction": {
-                "parts": [
-                    {"text": system}
-                ]
-            },
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [
-                        {"text": user}
-                    ]
+                payload = {
+                    "systemInstruction": {"parts": [{"text": system}]},
+                    "contents": [{"role": "user", "parts": [{"text": user}]}],
+                    "generationConfig": {"maxOutputTokens": max_tokens},
                 }
-            ],
-            "generationConfig": {
-                "maxOutputTokens": token_limit,
-            },
-        }
+                if json_mode:
+                    payload["generationConfig"]["responseMimeType"] = "application/json"
+                headers = {
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": provider["api_key"],
+                }
+            else:
+                endpoint = provider["base_url"] + "/chat/completions"
+                payload = {
+                    "model": provider["model"],
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                    "max_tokens": max_tokens,
+                }
+                if json_mode:
+                    payload["response_format"] = {"type": "json_object"}
+                headers = {
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {provider['api_key']}",
+                }
 
-        if json_mode:
-            payload["generationConfig"][
-                "responseMimeType"
-            ] = "application/json"
-
-        timeout = aiohttp.ClientTimeout(
-            total=self.timeout
-        )
-
-        data = None
-
-        async with aiohttp.ClientSession(
-            timeout=timeout
-        ) as session:
-
-            for attempt in range(self.MAX_ATTEMPTS):
-
-                try:
-                    (
-                        status,
-                        response_text,
-                        response_headers,
-                    ) = await self._post_serialized(
-                        session,
-                        endpoint,
-                        headers,
-                        payload,
-                    )
-
-                    if status >= 400:
-
-                        provider_error = _provider_error_summary(
-                            response_text,
-                            self.api_key,
-                        )
-
-                        if (
-                            status in self.RETRYABLE_STATUS
-                            and attempt < self.MAX_ATTEMPTS - 1
-                        ):
-
-                            delay = self._retry_delay(
-                                attempt,
-                                response_headers,
-                            )
-
-                            logging.warning(
-                                "Gemini HTTP %s. "
-                                "Percobaan %s/%s gagal. "
-                                "Retry dalam %.1f detik. "
-                                "Model=%s Detail=%s",
-                                status,
-                                attempt + 1,
-                                self.MAX_ATTEMPTS,
-                                delay,
-                                self.model,
-                                provider_error,
-                            )
-
-                            await self._sleep_before_retry(
-                                delay
-                            )
-                            continue
-
-                        logging.error(
-                            "Gemini HTTP %s: %s",
-                            status,
-                            provider_error,
-                        )
-
-                        raise InferenceUnavailable(
-                            f"Gemini HTTP {status}"
-                        )
-
+            async with session.post(endpoint, headers=headers, json=payload) as response:
+                raw = await response.text()
+                if response.status >= 400:
                     try:
-                        data = json.loads(response_text)
+                        data = json.loads(raw)
+                        error = data.get("error", data) if isinstance(data, dict) else data
+                        detail = json.dumps(error, ensure_ascii=False)[:600]
+                    except (ValueError, TypeError):
+                        detail = raw[:600]
+                    detail = detail.replace(provider["api_key"], "[REDACTED]")
+                    raise RuntimeError(f"HTTP {response.status}: {detail}")
+                try:
+                    data = json.loads(raw)
+                except (ValueError, TypeError) as exc:
+                    raise RuntimeError("Respons provider bukan JSON valid") from exc
 
-                    except (ValueError, TypeError) as exc:
-                        raise InferenceUnavailable(
-                            "Gemini returned invalid JSON"
-                        ) from exc
-
-                    break
-
-                except InferenceUnavailable:
-                    raise
-
-                except (
-                    aiohttp.ClientError,
-                    TimeoutError,
-                    asyncio.TimeoutError,
-                ) as exc:
-
-                    if attempt >= self.MAX_ATTEMPTS - 1:
-
-                        logging.error(
-                            "Gemini gagal setelah %s percobaan: %s",
-                            self.MAX_ATTEMPTS,
-                            type(exc).__name__,
-                        )
-
-                        raise InferenceUnavailable(
-                            "Gemini unavailable: "
-                            f"{type(exc).__name__}"
-                        ) from exc
-
-                    delay = self._retry_delay(attempt)
-
-                    logging.warning(
-                        "Gangguan koneksi Gemini: %s. "
-                        "Percobaan %s/%s. Retry %.1f detik.",
-                        type(exc).__name__,
-                        attempt + 1,
-                        self.MAX_ATTEMPTS,
-                        delay,
-                    )
-
-                    await self._sleep_before_retry(delay)
-
-        if not isinstance(data, dict):
-            raise InferenceUnavailable(
-                "Unexpected Gemini response format"
+        if provider["kind"] == "gemini":
+            candidates = data.get("candidates") or []
+            parts = (
+                candidates[0].get("content", {}).get("parts", [])
+                if candidates and isinstance(candidates[0], dict) else []
             )
-
-        candidates = data.get("candidates", [])
-
-        if not isinstance(candidates, list) or not candidates:
-            raise InferenceUnavailable(
-                "Gemini returned no candidates"
-            )
-
-        candidate = candidates[0]
-
-        if not isinstance(candidate, dict):
-            raise InferenceUnavailable(
-                "Invalid Gemini candidate"
-            )
-
-        finish_reason = candidate.get("finishReason")
-
-        logging.info(
-            "Gemini finish_reason=%r model=%s",
-            finish_reason,
-            self.model,
-        )
-
-        content = candidate.get("content", {})
-
-        if not isinstance(content, dict):
-            raise InferenceUnavailable(
-                "Invalid Gemini content format"
-            )
-
-        parts = content.get("parts", [])
-
-        if not isinstance(parts, list):
-            raise InferenceUnavailable(
-                "Invalid Gemini parts format"
-            )
-
-        text_parts = []
-
-        for part in parts:
-            if (
-                isinstance(part, dict)
-                and isinstance(part.get("text"), str)
-            ):
-                text_parts.append(part["text"])
-
-        result = "\n".join(text_parts).strip()
+            result = "\n".join(
+                part["text"] for part in parts
+                if isinstance(part, dict) and isinstance(part.get("text"), str)
+            ).strip()
+        else:
+            choices = data.get("choices") or []
+            message = choices[0].get("message", {}) if choices else {}
+            result = message.get("content", "") if isinstance(message, dict) else ""
+            if isinstance(result, list):
+                result = "\n".join(
+                    part.get("text", "") for part in result
+                    if isinstance(part, dict)
+                )
+            result = result.strip() if isinstance(result, str) else ""
 
         if not result:
-            raise InferenceUnavailable(
-                "Gemini returned empty content "
-                f"(finishReason={finish_reason})"
-            )
-
-        if finish_reason == "MAX_TOKENS":
-            logging.warning(
-                "Gemini output may be truncated. "
-                "Token limit=%s",
-                token_limit,
-            )
-
+            raise RuntimeError("Provider mengembalikan konten kosong")
         return result
+
+    async def chat(self, system, user, max_tokens=None, *, json_mode=True):
+        token_limit = max(64, min(4096, int(
+            max_tokens if max_tokens is not None else config.INFERENCE_MAX_TOKENS
+        )))
+        providers = [self.primary, *self._provider_configs()]
+        failures = []
+        self.last_provider = None
+        self.last_failures = []
+
+        for index, provider in enumerate(providers):
+            if index:
+                await asyncio.sleep(FALLBACK_DELAY_SECONDS)
+            try:
+                result = await self._request(
+                    provider, system, user, token_limit, json_mode
+                )
+                self.last_provider = provider["name"]
+                self.last_failures = failures
+                if failures:
+                    logging.warning(
+                        "Inference fallback berhasil: provider=%s; kegagalan_sebelumnya=%s",
+                        provider["name"], len(failures),
+                    )
+                else:
+                    logging.info("Inference berhasil: provider=%s", provider["name"])
+                return result
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                failure = {
+                    "provider": provider["name"],
+                    "reason": str(exc)[:700],
+                    "remedy": (
+                        "Periksa endpoint HTTPS, API key, nama model, kuota gratis, "
+                        "dan status layanan provider."
+                    ),
+                }
+                failures.append(failure)
+                logging.error(
+                    "Inference provider gagal: provider=%s reason=%s",
+                    provider["name"], failure["reason"],
+                )
+
+        self.last_failures = failures
+        summary = "; ".join(
+            f"{item['provider']}: {item['reason']}" for item in failures
+        )
+        raise InferenceUnavailable(
+            "Semua 8 provider inference gagal. Audit AI harus dihentikan. " + summary,
+            failures=failures,
+        )
