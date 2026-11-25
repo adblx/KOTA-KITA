@@ -505,6 +505,19 @@ async def tes_polisi_error(ctx, error):
 
 
 
+async def shutdown():
+    """Stop background loops before this module's bot instance is replaced."""
+    for loop in (
+        cleanup_violations,
+        process_pending_punishments,
+        maintain_police_voice,
+    ):
+        if loop.is_running():
+            loop.cancel()
+    if not bot.is_closed():
+        await bot.close()
+
+
 async def start():
     async with bot:
         await bot.start(TOKEN)
