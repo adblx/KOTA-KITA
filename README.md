@@ -26,3 +26,11 @@ The Discord supervisor sends a heartbeat only while the corresponding bot is rea
 - `/history [1-30]`
 
 The monitor stores only status transitions and its Telegram update offset. It does not store group conversations. Its SQLite database is included in encrypted full-system backups when present.
+
+## Encrypted backups
+
+The Discord supervisor creates an encrypted full-system backup five minutes after startup, then once every 24 hours. If a backup fails, it logs the error and retries after one hour. Backups include SQLite snapshots, legacy Polisi JSON state when present, and report files; the optional Telegram Monitor database is included when it exists.
+
+Set `AI_BACKUP_ENCRYPTION_KEY` in the private runtime environment. Generate a Fernet key locally and keep it outside Git and Google Drive. Without this key, backup creation is blocked. Google Drive upload is optional and remains disabled unless `GOOGLE_DRIVE_ENABLED=true` and its OAuth settings and folder ID are configured.
+
+Local retention keeps the three newest encrypted KOTA KITA backup archives and does not delete unrelated files. Restore is inspection-only: it decrypts into a new staging folder and verifies SQLite integrity and legacy Polisi state. It does not overwrite live production databases. Test restoration on a separate staging environment before any manual production recovery.
