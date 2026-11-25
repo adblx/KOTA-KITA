@@ -181,16 +181,19 @@ def test_backup_rejects_report_paths_that_restore_would_reject(tmp_path, monkeyp
     assert list((tmp_path / "backups").iterdir()) == []
 
 
-def test_backup_rejects_more_entries_than_restore_allows(tmp_path, monkeypatch):
+def test_backup_preflights_entry_count_before_writing_archive(tmp_path, monkeypatch):
     _create_required_databases(tmp_path)
     reports = tmp_path / "reports"
     reports.mkdir()
-    for index in range(4997):
+    for index in range(3):
         (reports / f"report-{index}.txt").write_text("x", encoding="utf-8")
     _configure_backup_paths(monkeypatch, tmp_path, Fernet.generate_key().decode())
+    monkeypatch.setattr(backup_job, "_MAX_ARCHIVE_FILES", 5)
 
-    with pytest.raises(ValueError, match="more files than restore allows"):
-        backup_job._run_backup()
+    with patch.object(backup_job.zipfile, "ZipFile") as zip_file:
+        with pytest.raises(ValueError, match="more files than restore allows"):
+            backup_job._run_backup()
+        zip_file.assert_not_called()
 
     assert list((tmp_path / "backups").iterdir()) == []
 
