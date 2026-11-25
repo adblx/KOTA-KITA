@@ -123,7 +123,8 @@ class MonitorStore:
                     new_status TEXT NOT NULL,
                     occurred_at TEXT NOT NULL
                 )
-            """)            conn.execute("""
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS monitor_meta (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
