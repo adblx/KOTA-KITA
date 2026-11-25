@@ -176,7 +176,10 @@ def restore_backup(
         raise RuntimeError("Backup encryption key is required.")
     from cryptography.fernet import Fernet
 
-    target = Path(destination).resolve()
+    destination_path = Path(destination)
+    if destination_path.is_symlink():
+        raise ValueError("Restore destination must not be a symlink.")
+    target = destination_path.resolve()
     if target.exists():
         raise FileExistsError("Restore destination must not already exist.")
     target.parent.mkdir(parents=True, exist_ok=True)
