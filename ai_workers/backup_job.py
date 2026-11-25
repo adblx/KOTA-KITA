@@ -30,6 +30,7 @@ def _run_backup() -> dict:
     databases = (
         ("ai_workers", _project_path(config.DB_PATH)),
         ("camat_exp", _project_path(config.CAMAT_EXP_DB_PATH)),
+        ("polisi", _project_path(config.POLISI_DB_PATH)),
     )
     state_files = (
         _project_path("violations.json"),
