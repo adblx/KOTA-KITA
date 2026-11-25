@@ -1161,9 +1161,9 @@ class AIWorkerCog(commands.Cog):
                         guild_id, report_id,
                     )
             except Exception as exc:
-                logging.exception(
-                    "Pemrosesan otomatis laporan Marketing gagal: guild=%s report=%s",
-                    guild_id, report_id,
+                logging.error(
+                    "Pemrosesan otomatis laporan Marketing gagal: guild=%s report=%s error_type=%s",
+                    guild_id, report_id, type(exc).__name__,
                 )
                 failure = type(exc).__name__
                 self.db.finish_manager_report(
