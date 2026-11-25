@@ -193,3 +193,31 @@ def test_backup_rejects_more_entries_than_restore_allows(tmp_path, monkeypatch):
         backup_job._run_backup()
 
     assert list((tmp_path / "backups").iterdir()) == []
+
+
+def test_snapshot_cleans_temp_file_and_source_connection_when_target_open_fails(tmp_path):
+    source_path = tmp_path / "source.sqlite3"
+    with sqlite3.connect(source_path) as conn:
+        conn.execute("CREATE TABLE sample (value TEXT)")
+        conn.execute("INSERT INTO sample VALUES ('safe')")
+
+    real_connect = sqlite3.connect
+    calls = 0
+
+    def fail_target_open(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("simulated target open failure")
+        return real_connect(*args, **kwargs)
+
+    with patch("ai_workers.storage.sqlite3.connect", side_effect=fail_target_open):
+        with pytest.raises(OSError, match="target open failure"):
+            backup_job.snapshot_sqlite(
+                str(source_path), str(tmp_path / "backups"), "test"
+            )
+
+    assert list((tmp_path / "backups").glob("test-*.sqlite3")) == []
+    with sqlite3.connect(source_path) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert conn.execute("SELECT value FROM sample").fetchone()[0] == "safe"
