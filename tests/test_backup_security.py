@@ -11,9 +11,10 @@ from unittest.mock import patch
 from cryptography.fernet import Fernet
 
 from ai_workers.storage import (
-    encrypt_file, is_sensitive_file, prune_old_files, snapshot_sqlite
+    decrypt_file_streaming, encrypt_file, encrypt_file_streaming,
+    is_sensitive_file, prune_old_files, snapshot_sqlite
 )
-from ai_workers import backup_job
+from ai_workers import backup_job, drive_backup
 
 
 class BackupSecurityTests(unittest.TestCase):
@@ -62,6 +63,53 @@ class BackupSecurityTests(unittest.TestCase):
             self.assertTrue(encrypted.name.endswith(".sqlite3.enc"))
             self.assertFalse(source.exists())
             self.assertEqual(encrypted.stat().st_mode & 0o777, 0o600)
+
+    def test_streaming_encryption_round_trip_and_authentication(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "backup.zip"
+            original = os.urandom(3 * 1024 * 1024 + 123)
+            source.write_bytes(original)
+            key = Fernet.generate_key().decode()
+            encrypted = Path(encrypt_file_streaming(str(source), key))
+            self.assertFalse(source.exists())
+            restored = root / "restored.zip"
+            decrypt_file_streaming(str(encrypted), key, str(restored))
+            self.assertEqual(restored.read_bytes(), original)
+
+            tampered = root / "tampered.enc"
+            damaged = bytearray(encrypted.read_bytes())
+            damaged[len(damaged) // 2] ^= 1
+            tampered.write_bytes(damaged)
+            failed_output = root / "failed.zip"
+            with self.assertRaises(Exception):
+                decrypt_file_streaming(str(tampered), key, str(failed_output))
+            self.assertFalse(failed_output.exists())
+
+    def test_streaming_drive_upload_does_not_read_whole_file(self):
+        from unittest.mock import Mock
+
+        with TemporaryDirectory() as temp:
+            source = Path(temp) / "backup.zip.enc"
+            content = os.urandom(2 * 1024 * 1024 + 19)
+            source.write_bytes(content)
+            response = Mock()
+            response.json.return_value = {"id": "drive-file-id"}
+            with (
+                patch.object(drive_backup.config, "DRIVE_ENABLED", True),
+                patch.object(drive_backup.config, "DRIVE_FOLDER_ID", "folder"),
+                patch.object(drive_backup, "_access_token", return_value="access"),
+                patch.object(drive_backup.requests, "post", return_value=response) as post,
+            ):
+                result = drive_backup.upload_file(str(source))
+            self.assertEqual(result["id"], "drive-file-id")
+            kwargs = post.call_args.kwargs
+            self.assertNotIsInstance(kwargs["data"], (bytes, bytearray))
+            uploaded = b"".join(kwargs["data"])
+            self.assertIn(content, uploaded)
+            self.assertEqual(
+                int(kwargs["headers"]["Content-Length"]), len(uploaded)
+            )
 
     def test_snapshot_names_are_unique_and_integrity_checked(self):
         with TemporaryDirectory() as temp:
@@ -173,8 +221,9 @@ class BackupSecurityTests(unittest.TestCase):
             self.assertEqual(result["database_count"], 4)
             encrypted_path = root / "backups" / result["backup_file"]
             self.assertTrue(encrypted_path.is_file())
-            payload = Fernet(key.encode()).decrypt(encrypted_path.read_bytes())
-            with zipfile.ZipFile(io.BytesIO(payload)) as bundle:
+            decrypted = root / "decrypted-test.zip"
+            decrypt_file_streaming(str(encrypted_path), key, str(decrypted))
+            with zipfile.ZipFile(decrypted) as bundle:
                 names = set(bundle.namelist())
                 self.assertIn("databases/ai_workers.sqlite3", names)
                 self.assertIn("databases/camat_exp.sqlite3", names)
@@ -197,6 +246,7 @@ class BackupSecurityTests(unittest.TestCase):
                 sorted(p.suffix for p in (root / "backups").iterdir()),
                 [".enc"],
             )
+            decrypted.unlink()
             restored = root / "restored"
             restore_result = backup_job.restore_backup(
                 str(encrypted_path), str(restored), key
@@ -257,7 +307,9 @@ class BackupSecurityTests(unittest.TestCase):
             remaining = list(backups.glob("kota-kita-full-*.zip.enc"))
             self.assertEqual(len(remaining), 3)
             newest = max(remaining, key=lambda path: path.stat().st_mtime)
-            Fernet(key.encode()).decrypt(newest.read_bytes())
+            decrypt_file_streaming(
+                str(newest), key, str(root / "verified-drive-failure.zip")
+            )
 
     def test_restore_rejects_path_traversal_without_writing_outside_staging(self):
         with TemporaryDirectory() as temp:
