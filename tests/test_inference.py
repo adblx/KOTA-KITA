@@ -145,8 +145,8 @@ class InferenceClientTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, '{"fallback": true}')
         self.assertEqual(client.last_provider, "Cloudflare Workers AI")
-        self.assertIn("tidak ada dalam daftar model gratis", client.last_failures[0]["reason"])
-        self.assertEqual(len(transport.urls), 1)
+        self.assertIn("tidak ada dalam daftar model gratis", client.last_failures[1]["reason"])
+        self.assertEqual(len(transport.urls), 2)
 
     async def test_all_three_fail_without_retries(self):
         transport = FakeTransport([
