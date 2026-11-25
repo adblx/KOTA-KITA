@@ -34,6 +34,11 @@ CHECK_ENV = {
     "Pak Camat": "HEALTHCHECKS_PING_CAMAT_URL",
     "AI Manager": "HEALTHCHECKS_PING_MANAGER_URL",
     "AI Marketing": "HEALTHCHECKS_PING_MARKETING_URL",
+}CHECK_NAME_ENV = {
+    "Pak Polisi": "HEALTHCHECKS_CHECK_NAME_POLISI",
+    "Pak Camat": "HEALTHCHECKS_CHECK_NAME_CAMAT",
+    "AI Manager": "HEALTHCHECKS_CHECK_NAME_MANAGER",
+    "AI Marketing": "HEALTHCHECKS_CHECK_NAME_MARKETING",
 }
 
 
@@ -65,12 +70,15 @@ def load_settings() -> dict:
     if missing:
         raise RuntimeError("Konfigurasi Telegram Monitor belum lengkap: " + ", ".join(missing))
 
+    for env_name in CHECK_ENV.values():
+        check_id_from_ping_url(os.environ[env_name], env_name)
+
     checks = {
-        label: check_id_from_ping_url(os.environ[env_name], env_name)
-        for label, env_name in CHECK_ENV.items()
+        label: os.getenv(CHECK_NAME_ENV[label], label).strip()
+        for label in CHECK_ENV
     }
-    if len(set(checks.values())) != len(checks):
-        raise RuntimeError("Setiap bot wajib memakai Healthchecks ping URL yang berbeda.")
+    if any(not name for name in checks.values()) or len({name.casefold() for name in checks.values()}) != len(checks):
+        raise RuntimeError("Nama empat Healthchecks check wajib unik dan tidak boleh kosong.")
 
     return {
         "bot_token": BOT_TOKEN,
@@ -238,21 +246,21 @@ class TelegramMonitor:
     async def fetch_checks(self) -> dict[str, dict]:
         body = await self.api_json(
             "https://healthchecks.io/api/v3/checks/",
-            headers={"Authorization": f"Token {self.settings['api_key']}"},
+            headers={"X-Api-Key": self.settings["api_key"]},
         )
         if not isinstance(body, dict) or not isinstance(body.get("checks"), list):
             raise RuntimeError("Healthchecks API returned an invalid response")
 
-        by_id = {}
+        by_name = {}
         for item in body["checks"]:
-            if isinstance(item, dict) and isinstance(item.get("ping_url"), str):
-                check_id = urlparse(item["ping_url"]).path.strip("/").split("/")[-1]
-                by_id[check_id] = item
+            if isinstance(item, dict) and isinstance(item.get("name"), str):
+                by_name[item["name"].strip().casefold()] = item
 
         matched = {}
-        for name, check_id in self.settings["checks"].items():
-            if check_id in by_id:
-                matched[name] = by_id[check_id]
+        for label, check_name in self.settings["checks"].items():
+            item = by_name.get(check_name.casefold())
+            if item is not None:
+                matched[label] = item
         return matched
 
     async def monitor_once(self):
