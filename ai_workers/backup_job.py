@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 from . import config
 from .drive_backup import upload_file
 from .polisi_storage import _validate_pending, _validate_violations
-from .storage import encrypt_file, prune_old_files, snapshot_sqlite
+from .storage import encrypt_file, is_sensitive_file, prune_old_files, snapshot_sqlite
 
 
 _BACKUP_LOCK = threading.Lock()
@@ -93,9 +93,7 @@ def _create_backup() -> dict:
                     included_state.append(state_file.name)
 
             for report in report_files:
-                if report.name.lower() in {
-                    ".env", "token", "secrets.json", "credentials.json"
-                } or report.suffix.lower() in {".key", ".pem"}:
+                if is_sensitive_file(report):
                     continue
                 bundle.write(
                     report,
