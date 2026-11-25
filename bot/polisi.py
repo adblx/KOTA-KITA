@@ -499,8 +499,7 @@ async def tes_polisi_error(ctx, error):
 
     logging.error(
         "Perintah tespolisi gagal: %s",
-        error,
-        exc_info=error
+        type(error).__name__,
     )
 
 
