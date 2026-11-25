@@ -128,7 +128,10 @@ class InferenceClientTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_paid_or_unapproved_model_is_blocked_before_request(self):
-        transport = FakeTransport([])
+        transport = FakeTransport([
+            (503, '{"error":"quota"}'),
+            (200, OPENAI_SUCCESS),
+        ])
         client = self.primary()
         env = self.fallback_env()
         env["GROQ_MODEL"] = "some-paid-model"
