@@ -894,7 +894,7 @@ class RoleCreationService:
             self.db.finish_role_creation(
                 approval_id,
                 success=False,
-                error=str(exc),
+                error=type(exc).__name__,
             )
 
 
