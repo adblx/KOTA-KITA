@@ -78,10 +78,6 @@ def load_settings() -> dict:
         label: os.getenv(CHECK_NAME_ENV[label], label).strip()
         for label in CHECK_ENV
     }
-    check_ids = {
-        label: check_id_from_ping_url(os.environ[env_name], env_name)
-        for label, env_name in CHECK_ENV.items()
-    }
     if any(not name for name in checks.values()) or len({name.casefold() for name in checks.values()}) != len(checks):
         raise RuntimeError("Nama empat Healthchecks check wajib unik dan tidak boleh kosong.")
 
@@ -91,7 +87,6 @@ def load_settings() -> dict:
         "chat_id": required_int(CHAT_ID_RAW, "TELEGRAM_MONITOR_CHAT_ID"),
         "api_key": HEALTHCHECKS_API_KEY,
         "checks": checks,
-        "check_ids": check_ids,
         "poll_seconds": POLL_SECONDS,
         "db_path": DB_PATH,
     }
@@ -257,19 +252,18 @@ class TelegramMonitor:
         if not isinstance(body, dict) or not isinstance(body.get("checks"), list):
             raise RuntimeError("Healthchecks API returned an invalid response")
 
-        by_id = {}
+        by_name: dict[str, list[dict]] = {}
         for item in body["checks"]:
-            if isinstance(item, dict) and isinstance(item.get("uuid"), str):
-                by_id[item["uuid"].strip()] = item
+            if isinstance(item, dict) and isinstance(item.get("name"), str):
+                key = item["name"].strip().casefold()
+                by_name.setdefault(key, []).append(item)
 
         matched = {}
-        for label, check_id in self.settings["check_ids"].items():
-            item = by_id.get(check_id)
-            if item is not None:
-                expected_name = self.settings["checks"][label]
-                actual_name = item.get("name")
-                if isinstance(actual_name, str) and actual_name.strip().casefold() == expected_name.casefold():
-                    matched[label] = item
+        for label, check_name in self.settings["checks"].items():
+            candidates = by_name.get(check_name.casefold(), [])
+            # A read-only API key omits UUIDs, so only accept an unambiguous name.
+            if len(candidates) == 1:
+                matched[label] = candidates[0]
         return matched
 
     async def monitor_once(self):
