@@ -63,14 +63,19 @@ def connect_live_clients(label: str, client) -> None:
 
 
 async def close_bot(label: str, client, module) -> None:
-    try:
-        shutdown = getattr(module, "shutdown", None)
-        if shutdown is not None:
+    shutdown = getattr(module, "shutdown", None)
+
+    if shutdown is not None:
+        try:
             await shutdown()
-        elif not client.is_closed():
+        except Exception:
+            logging.exception("Shutdown khusus %s gagal.", label)
+
+    if not client.is_closed():
+        try:
             await client.close()
-    except Exception:
-        logging.exception("Gagal membersihkan instance %s.", label)
+        except Exception:
+            logging.exception("Gagal menutup client %s.", label)
 
 
 async def supervise_bot(label: str) -> None:
