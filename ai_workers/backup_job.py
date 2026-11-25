@@ -85,6 +85,19 @@ def _create_backup() -> dict:
                 path for path in reports_dir.rglob("*")
                 if path.is_file() and not path.is_symlink()
             ]
+        report_files = [
+            report for report in report_files
+            if not is_sensitive_file(report.relative_to(reports_dir))
+        ]
+        state_candidates = [
+            path for path in state_files
+            if path.is_file() and not path.is_symlink()
+        ]
+        expected_entries = (
+            len(snapshots) + len(state_candidates) + len(report_files) + 1
+        )
+        if expected_entries > _MAX_ARCHIVE_FILES:
+            raise ValueError("Backup contains more files than restore allows.")
 
         with zipfile.ZipFile(
             archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=3
@@ -92,8 +105,7 @@ def _create_backup() -> dict:
             for label, snapshot in snapshots:
                 bundle.write(snapshot, f"databases/{label}.sqlite3")
 
-            for state_file in state_files:
-                if state_file.is_file() and not state_file.is_symlink():
+            for state_file in state_candidates:
                     try:
                         state = json.loads(state_file.read_text(encoding="utf-8"))
                         if state_file.name == "violations.json":
@@ -109,8 +121,6 @@ def _create_backup() -> dict:
 
             for report in report_files:
                 relative_report = report.relative_to(reports_dir)
-                if is_sensitive_file(relative_report):
-                    continue
                 archive_name = "reports/" + str(relative_report)
                 _validate_archive_path(archive_name)
                 bundle.write(report, archive_name)
