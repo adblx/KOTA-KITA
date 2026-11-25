@@ -72,3 +72,16 @@ def test_interrupted_backup_removes_snapshots_and_archive_and_preserves_database
             with sqlite3.connect(path) as conn:
                 assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
                 assert conn.execute("SELECT value FROM sample").fetchone()[0] == "original"
+
+def test_failed_restore_preserves_existing_restore_directory(tmp_path):
+    destination = tmp_path / "previous-restore"
+    destination.mkdir()
+    marker = destination / "verified.txt"
+    marker.write_text("intact", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        backup_job.restore_backup(
+            str(tmp_path / "unused.enc"), str(destination),
+            Fernet.generate_key().decode(),
+        )
+    assert marker.read_text(encoding="utf-8") == "intact"
+    assert list(destination.iterdir()) == [marker]
