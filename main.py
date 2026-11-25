@@ -108,7 +108,7 @@ async def supervise_bot(label: str) -> None:
 
         ACTIVE_TOKENS[label] = token
         ACTIVE_CLIENTS[label] = client
-        connect_live_clients(label, client)
+        started_at = loop.time()
 
         async def trace_command_error(ctx, error):
             command_name = (
@@ -122,10 +122,9 @@ async def supervise_bot(label: str) -> None:
                 type(error).__name__,
             )
 
-        client.add_listener(trace_command_error, "on_command_error")
-        started_at = loop.time()
-
         try:
+            connect_live_clients(label, client)
+            client.add_listener(trace_command_error, "on_command_error")
             logging.info("Menjalankan %s...", label)
             await client.start(token)
             logging.warning(
