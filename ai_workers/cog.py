@@ -1533,7 +1533,7 @@ Balas hanya JSON valid:
                         "correction": (
                             "Keputusan sebelumnya tidak konsisten: prioritas "
                             f"{priority} tetapi proposal kosong/tidak lengkap. "
-                            "Evaluasi ulang. Jika ada satu eksperimen pesan teks "
+                            "Evaluasi ulang. Jika ada satu eksperimen publikasi "
                             "yang feasible dan berbeda dari riwayat, isi judul, "
                             "rencana, metrik, risiko, dan permintaan approval Owner. "
                             "Jika tidak ada tindakan feasible, ubah priority menjadi "
