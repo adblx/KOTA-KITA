@@ -1,68 +1,167 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 from pathlib import Path
 
+import discord
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env", override=False)
-
-# Import only after .env is loaded: Polisi/Camat validate required IDs at import time.
-from bot.polisi import bot as polisi_bot, TOKEN as polisi_token  # noqa: E402
-from bot.camat import bot as camat_bot, TOKEN as camat_token  # noqa: E402
-from bot.manager import create_manager_bot  # noqa: E402
-from bot.marketing import create_marketing_bot  # noqa: E402
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 
+ACTIVE_CLIENTS = {}
+ACTIVE_TOKENS = {}
 
-async def run_bot(bot, token: str, label: str) -> None:
-    async def trace_command_error(ctx, error):
-        logging.error(
-            "[COMMAND SOURCE] Bot=%s | Bot ID=%s | "
-            "Message=%r | Error=%r",
-            label,
-            bot.user.id if bot.user else "Belum login",
-            ctx.message.content,
-            error,
-        )
 
-    bot.add_listener(trace_command_error, "on_command_error")
+def create_bot(label: str, restarting: bool = False):
+    """Return a fresh client, token, and owning module for one production bot."""
+    module_names = {
+        "Pak Polisi": "bot.polisi",
+        "Pak Camat": "bot.camat",
+        "AI Manager": "bot.manager",
+        "AI Marketing": "bot.marketing",
+    }
+    module_name = module_names[label]
 
     try:
-        logging.info("Menjalankan %s...", label)
-        await bot.start(token)
-    finally:
-        if not bot.is_closed():
-            await bot.close()
+        module = importlib.import_module(module_name)
+        if restarting and label in ("Pak Polisi", "Pak Camat"):
+            module = importlib.reload(module)
+
+        if label == "AI Manager":
+            client, token = module.create_manager_bot()
+        elif label == "AI Marketing":
+            client, token = module.create_marketing_bot()
+        else:
+            client, token = module.bot, module.TOKEN
+    except Exception:
+        logging.exception(
+            "%s gagal dibuat. Periksa konfigurasi/import; bot ini tidak akan "
+            "di-retry karena kesalahan pembuatan instance.",
+            label,
+        )
+        raise
+
+    return client, token, module
+
+
+def connect_live_clients(label: str, client) -> None:
+    """Keep Manager's destination picker pointed at Marketing's live cache."""
+    if label == "AI Marketing":
+        manager = ACTIVE_CLIENTS.get("AI Manager")
+        if manager is not None:
+            manager.marketing_bot = client
+    elif label == "AI Manager":
+        client.marketing_bot = ACTIVE_CLIENTS.get("AI Marketing")
+
+
+async def close_bot(label: str, client, module) -> None:
+    try:
+        shutdown = getattr(module, "shutdown", None)
+        if shutdown is not None:
+            await shutdown()
+        elif not client.is_closed():
+            await client.close()
+    except Exception:
+        logging.exception("Gagal membersihkan instance %s.", label)
+
+
+async def supervise_bot(label: str) -> None:
+    attempt = 0
+    restarting = False
+    loop = asyncio.get_running_loop()
+
+    while True:
+        try:
+            client, token, module = create_bot(label, restarting)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Configuration and import failures are permanent until corrected.
+            return
+
+        if token in ACTIVE_TOKENS.values():
+            logging.critical(
+                "Token %s sama dengan token bot lain. Bot ini dihentikan "
+                "untuk mencegah dua client memakai token yang sama.",
+                label,
+            )
+            await close_bot(label, client, module)
+            return
+
+        ACTIVE_TOKENS[label] = token
+        ACTIVE_CLIENTS[label] = client
+        connect_live_clients(label, client)
+
+        async def trace_command_error(ctx, error):
+            logging.error(
+                "[COMMAND SOURCE] Bot=%s | Bot ID=%s | Message=%r | Error=%r",
+                label,
+                client.user.id if client.user else "Belum login",
+                ctx.message.content,
+                error,
+            )
+
+        client.add_listener(trace_command_error, "on_command_error")
+        started_at = loop.time()
+
+        try:
+            logging.info("Menjalankan %s...", label)
+            await client.start(token)
+            logging.warning(
+                "%s berhenti tanpa shutdown aplikasi; instance akan dibuat ulang.",
+                label,
+            )
+        except asyncio.CancelledError:
+            raise
+        except (discord.LoginFailure, discord.PrivilegedIntentsRequired) as exc:
+            logging.critical(
+                "%s dihentikan karena autentikasi/privileged intents: %s",
+                label,
+                exc,
+            )
+            return
+        except Exception:
+            logging.exception("%s mengalami kegagalan; hanya bot ini yang di-restart.", label)
+        finally:
+            await close_bot(label, client, module)
+            if ACTIVE_CLIENTS.get(label) is client:
+                ACTIVE_CLIENTS.pop(label, None)
+            ACTIVE_TOKENS.pop(label, None)
+            if label == "AI Marketing":
+                manager = ACTIVE_CLIENTS.get("AI Manager")
+                if manager is not None and getattr(manager, "marketing_bot", None) is client:
+                    manager.marketing_bot = None
+
+        if loop.time() - started_at >= 300:
+            attempt = 0
+
+        delay = min(5 * (2 ** attempt), 300)
+        attempt += 1
+        restarting = True
+        logging.warning(
+            "%s akan dicoba kembali dalam %s detik (percobaan ke-%s).",
+            label,
+            delay,
+            attempt,
+        )
+        await asyncio.sleep(delay)
 
 
 async def main() -> None:
-    manager_bot, manager_token = create_manager_bot()
-    marketing_bot, marketing_token = create_marketing_bot()
-
-    # Manager reads Marketing's live guild/channel cache for Owner's destination picker.
-    manager_bot.marketing_bot = marketing_bot
-
-    clients = [
-        (polisi_bot, polisi_token, "Pak Polisi"),
-        (camat_bot, camat_token, "Pak Camat"),
-        (manager_bot, manager_token, "AI Manager"),
-        (marketing_bot, marketing_token, "AI Marketing"),
-    ]
-    tokens = [token for _, token, _ in clients]
-    if len(set(tokens)) != len(tokens):
-        raise RuntimeError("Token keempat bot harus berbeda. Periksa .env tanpa membagikan token.")
-
+    labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
     tasks = [
-        asyncio.create_task(run_bot(client, token, label), name=f"bot:{label}")
-        for client, token, label in clients
+        asyncio.create_task(supervise_bot(label), name=f"supervisor:{label}")
+        for label in labels
     ]
+
     try:
         await asyncio.gather(*tasks)
     finally:
@@ -70,8 +169,14 @@ async def main() -> None:
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+        clients = list(ACTIVE_CLIENTS.items())
         await asyncio.gather(
-            *(client.close() for client, _, _ in clients if not client.is_closed()),
+            *(
+                client.close()
+                for _, client in clients
+                if not client.is_closed()
+            ),
             return_exceptions=True,
         )
 
