@@ -1,7 +1,7 @@
 import json
 import os
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 
 from ai_workers.inference import InferenceClient, InferenceUnavailable
 
@@ -117,7 +117,7 @@ class InferenceClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([f["provider"] for f in client.last_failures], [
             "Google Gemini", "Groq",
         ])
-        self.assertEqual(sleeper.await_args_list, [unittest.mock.call(10), unittest.mock.call(10)])
+        self.assertEqual(sleeper.await_args_list, [call(10), call(10)])
         self.assertEqual(len(transport.urls), 3)
         self.assertTrue(transport.urls[1].endswith("/chat/completions"))
         self.assertTrue(transport.urls[2].endswith("/chat/completions"))
