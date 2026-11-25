@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import os
 from unittest.mock import patch
 
 from ai_workers import rank
@@ -18,6 +19,8 @@ class RankDatabaseTests(unittest.TestCase):
                     timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
                 self.assertEqual(mode.lower(), "wal")
                 self.assertEqual(timeout, 15000)
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_concurrent_point_awards_are_not_lost(self):
         with TemporaryDirectory() as temp:
