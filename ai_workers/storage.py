@@ -18,6 +18,8 @@ def _safe_label(label: str) -> str:
 
 def _temporary_path(directory: Path, prefix: str, suffix: str) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
+    if directory.is_symlink():
+        raise RuntimeError("Backup temporary directory must not be a symlink.")
     fd, name = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=directory)
     os.close(fd)
     return Path(name)
@@ -26,6 +28,8 @@ def _temporary_path(directory: Path, prefix: str, suffix: str) -> Path:
 def snapshot_sqlite(db_path: str, output_dir: str, label: str = "ai-worker") -> str:
     """Create a unique, permission-restricted SQLite snapshot via SQLite backup API."""
     src_path = Path(db_path)
+    if src_path.is_symlink():
+        raise RuntimeError(f"Database path must not be a symlink: {src_path}")
     if not src_path.is_file():
         raise FileNotFoundError(f"Database not found: {src_path}")
     out_dir = Path(output_dir)
@@ -60,6 +64,8 @@ def encrypt_file(path: str, key: str) -> str:
     from cryptography.fernet import Fernet
 
     src = Path(path)
+    if src.is_symlink():
+        raise RuntimeError("Plaintext backup source must not be a symlink.")
     if not src.is_file():
         raise FileNotFoundError(str(src))
     encrypted = Fernet(key.encode("utf-8")).encrypt(src.read_bytes())
@@ -118,7 +124,7 @@ def make_report_archive(
     reports_dir: str, output_dir: str, label: str = "reports"
 ) -> Optional[str]:
     root = Path(reports_dir)
-    if not root.is_dir():
+    if root.is_symlink() or not root.is_dir():
         return None
     files = [
         path for path in root.rglob("*")
@@ -147,7 +153,7 @@ def make_report_archive(
 def prune_old_files(directory: str, keep: int = 3) -> None:
     """Prune only this application's encrypted full-backup archives."""
     root = Path(directory)
-    if not root.is_dir():
+    if root.is_symlink() or not root.is_dir():
         return
     backups = sorted(
         (
