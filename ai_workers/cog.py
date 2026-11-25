@@ -423,6 +423,7 @@ class AIWorkerCog(commands.Cog):
                     "goal": str(item.get("goal", "")).strip(),
                     "measure": str(item.get("measure", "")).strip(),
                     "duration": str(item.get("duration", "")).strip(),
+                    "deliverable_type": "TEXT_PUBLICATION",
                 })
 
         ai_analysis = report.get("ai_analysis")
@@ -448,6 +449,11 @@ class AIWorkerCog(commands.Cog):
                         "goal": str(item.get("tujuan", "")).strip(),
                         "measure": str(item.get("cara_ukur", "")).strip(),
                         "duration": str(item.get("durasi_uji", "")).strip(),
+                        "deliverable_type": (
+                            "NATIVE_POLL"
+                            if str(item.get("deliverable_type", "")).upper().strip() == "NATIVE_POLL"
+                            else "TEXT_PUBLICATION"
+                        ),
                     })
 
         return items[:7]
@@ -1357,16 +1363,16 @@ PRINSIP KEWENANGAN MANAGER–MARKETING–OWNER:
   Manager tidak boleh memaksakan alternatifnya dan harus meneruskan keputusan itu.
 
 BATAS KEMAMPUAN MARKETING (WAJIB DIPATUHI):
-8. Marketing hanya dapat membuat dan mengirim SATU pesan teks ke kanal publikasi
-   yang ditentukan oleh MARKETING_PUBLISH_CHANNEL_ID setelah proposal spesifik
-   disetujui Owner. Jika variabel belum diatur, publikasi dinonaktifkan.
-9. Marketing mencatat metadata aktivitas pesan publik, jumlah pesan, penulis unik,
-   join/leave, dan pertumbuhan bersih. Isi pesan tidak disimpan.
-10. Marketing TIDAK memiliki listener atau penyimpanan untuk menghitung reaksi
-    emoji dan belum memiliki implementasi pembuatan Discord Poll native. Jangan
-    menjanjikan polling native atau reaction poll sebagai fitur yang sudah tersedia.
-    Jika Marketing mengusulkan polling, jelaskan batas teknisnya dan berikan opsi
-    alternatif satu pesan teks hanya jika prasyarat kanal terpenuhi.
+8. Marketing dapat membuat dan mengirim tepat SATU publikasi yang disetujui Owner:
+   pesan teks (TEXT_PUBLICATION) atau Discord Poll native (NATIVE_POLL), ke kanal
+   publikasi yang ditentukan MARKETING_PUBLISH_CHANNEL_ID. Jika variabel belum
+   diatur, publikasi dinonaktifkan.
+9. Untuk NATIVE_POLL, Marketing memerlukan izin efektif Send Messages dan Send Polls.
+   Marketing memeriksa izin tersebut lagi sebelum mengirim.
+10. Marketing belum memiliki listener/penghitungan reaksi emoji. Jangan menyamakan
+    reaction poll atau ajakan mengetik komentar dengan Discord Poll native.
+    Polling pilihan jawaban tetap harus memakai NATIVE_POLL; pertanyaan terbuka
+    yang meminta komentar harus memakai TEXT_PUBLICATION.
 11. Marketing tidak dapat membuat event, hadiah, role, channel, permission,
     DM massal, jadwal kampanye, rangkaian banyak post, atau mengubah konfigurasi.
 12. Pesan pembuka/pertanyaan teks satu kali hanya boleh dipertimbangkan bila
@@ -1379,10 +1385,9 @@ BATAS KEMAMPUAN MARKETING (WAJIB DIPATUHI):
 ATURAN KEPUTUSAN:
 14. Maksimal satu proposal. Pilih tindakan baru paling sederhana yang sesuai data,
     berbeda dari riwayat, dan masuk dalam batas kemampuan di atas.
-15. Bila Marketing mengusulkan survei reaksi tetapi tidak didukung fitur, tolak
-    bagian reaction-nya. Pertimbangkan alternatif satu pesan teks saja bila kanal
-    sudah dikonfigurasi, izin anggota membalas terverifikasi, dan pertanyaan itu
-    memberi data yang berguna.
+15. Jika usulan berupa polling dengan pilihan jawaban tetap, pertahankan sebagai
+    NATIVE_POLL dan jangan mengubahnya menjadi instruksi memberi reaksi/komentar.
+    Jika usulan meminta jawaban bebas melalui komentar, gunakan TEXT_PUBLICATION.
 16. Prioritas LOW tetap BOLEH dan dapat menghasilkan proposal. Jika ada eksperimen
     baru yang feasible, jelas, terukur secara agregat, dan risikonya rendah,
     ajukan proposal LOW agar Owner yang memutuskan.
@@ -1416,7 +1421,8 @@ Balas hanya JSON valid:
   "reason": "Alasan berdasarkan data, kemampuan bot, dan riwayat",
   "risks": ["risiko 1"],
   "proposal_title": "Judul atau string kosong",
-  "proposal_description": "Rencana satu pesan atau string kosong",
+  "proposal_description": "Rencana satu publikasi atau string kosong",
+  "deliverable_type": "NATIVE_POLL atau TEXT_PUBLICATION",
   "owner_decision_needed": "Keputusan Owner atau tidak ada"
 }
 """
@@ -1435,9 +1441,9 @@ Balas hanya JSON valid:
                     "Marketing bila layak. Jika mengubah substansi atau menolak, "
                     "jelaskan alasan dan tawarkan alternatif Manager secara terpisah. "
                     "Owner harus dapat memilih versi Marketing atau Manager. "
-                    "Bandingkan dengan riwayat dan kemampuan teknis aktual. Jangan "
-                    "mengajukan survei reaction karena fitur penghitungan reaction "
-                    "belum tersedia."
+                    "Bandingkan dengan riwayat dan kemampuan teknis aktual. "
+                    "Discord Poll native sudah didukung: pertahankan usulan polling "
+                    "pilihan tetap sebagai NATIVE_POLL, bukan reaction atau komentar."
                 ),
             },
             ensure_ascii=False,
@@ -1528,8 +1534,9 @@ Balas hanya JSON valid:
                             "rencana, metrik, risiko, dan permintaan approval Owner. "
                             "Jika tidak ada tindakan feasible, ubah priority menjadi "
                             "NONE serta kosongkan kedua field proposal. Jangan "
-                            "mengusulkan penghitungan reaction emoji karena fitur "
-                            "tersebut tidak tersedia. Balas JSON sesuai skema."
+                            "mengubah polling pilihan tetap menjadi reaction/komentar. "
+                            "Jika proposal berupa polling pilihan tetap, gunakan "
+                            "NATIVE_POLL. Balas JSON sesuai skema."
                         ),
                     },
                     ensure_ascii=False,
@@ -1627,7 +1634,13 @@ Balas hanya JSON valid:
             selected_marketing_proposal = marketing_original_items[requested_marketing_index - 1]
 
         if selected_marketing_proposal:
+            marketing_deliverable_type = (
+                "NATIVE_POLL"
+                if selected_marketing_proposal.get("deliverable_type") == "NATIVE_POLL"
+                else "TEXT_PUBLICATION"
+            )
             selected_marketing_text = (
+                f"DELIVERABLE_TYPE={marketing_deliverable_type}\n"
                 f"Sumber: {selected_marketing_proposal['source']}\n"
                 f"Prioritas: {selected_marketing_proposal['priority']}\n"
                 f"Usulan asli: {selected_marketing_proposal['proposal']}\n"
@@ -1639,6 +1652,12 @@ Balas hanya JSON valid:
             ).strip()
         else:
             selected_marketing_text = "Tidak ada usulan spesifik Marketing yang tercatat dalam laporan ini."
+
+        manager_deliverable_type = (
+            "NATIVE_POLL"
+            if str(analysis.get("deliverable_type", "")).upper().strip() == "NATIVE_POLL"
+            else "TEXT_PUBLICATION"
+        )
 
         risk_text = "\n".join(
             f"• {str(item)[:400]}"
@@ -1684,6 +1703,7 @@ Balas hanya JSON valid:
             f"{selected_marketing_text}\n"
             "<<<MARKETING_ORIGINAL_END>>>\n\n"
             "<<<MANAGER_PROPOSAL_START>>>\n"
+            f"DELIVERABLE_TYPE={manager_deliverable_type}\n"
             f"Judul: {title}\n{description}\n"
             "<<<MANAGER_PROPOSAL_END>>>\n\n"
             f"PENILAIAN MANAGER:\n{analysis['assessment']}\n\n"
@@ -1692,7 +1712,8 @@ Balas hanya JSON valid:
             f"RISIKO:\n{risk_text}\n\n"
             f"TARGET KANAL: {execution_capabilities.get('publish_channel_name') or 'belum teridentifikasi'} "
             f"(ID: {execution_capabilities.get('publish_channel_id') or 'belum dikonfigurasi'}).\n"
-            "BATAS IZIN: hanya satu pesan teks pada kanal publikasi yang dikonfigurasi. "
+            "BATAS IZIN: hanya satu pesan teks atau satu Discord Poll native sesuai "
+            "DELIVERABLE_TYPE pada kanal publikasi yang dikonfigurasi. "
             "Tidak ada DM massal, reaction poll, penghitungan reaction, event, hadiah, "
             "role/channel/permission baru, jadwal, atau rangkaian pesan.\n\n"
             f"KEPUTUSAN OWNER YANG DIMINTA:\n{analysis['owner_decision_needed']}\n\n"
