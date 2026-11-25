@@ -1275,9 +1275,9 @@ Skema JSON wajib:
             try:
                 return normalize_marketing_poll(result)
             except ValueError:
-                logging.exception(
-                    "Marketing native poll response rejected; raw_preview=%r",
-                    result[:1200],
+                logging.error(
+                    "Marketing native poll response ditolak; ErrorType=%s",
+                    "ValueError",
                 )
                 raise
 
@@ -1328,9 +1328,9 @@ Skema JSON wajib:
                 ),
             )
         except ValueError:
-            logging.exception(
-                "Marketing publication response rejected; raw_preview=%r",
-                result[:1200],
+            logging.error(
+                "Marketing publication response ditolak; ErrorType=%s",
+                "ValueError",
             )
             raise
         if len(content) > 1900:
