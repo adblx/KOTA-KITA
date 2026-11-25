@@ -214,7 +214,7 @@ async def main() -> None:
     backup_task = asyncio.create_task(backup_loop(), name="daily-backup")
 
     try:
-        await asyncio.gather(*tasks, backup_task)
+        await asyncio.gather(*tasks)
     finally:
         for task in (*tasks, backup_task):
             if not task.done():
