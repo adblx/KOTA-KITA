@@ -71,6 +71,39 @@ class BackupSecurityTests(unittest.TestCase):
                 with sqlite3.connect(snapshot) as conn:
                     self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
+    def test_snapshot_rejects_symlinked_database(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            database = root / "real.sqlite3"
+            with sqlite3.connect(database) as conn:
+                conn.execute("CREATE TABLE sample (value TEXT)")
+            link = root / "linked.sqlite3"
+            try:
+                link.symlink_to(database)
+            except OSError:
+                self.skipTest("Symlinks are unavailable in this environment")
+            with self.assertRaisesRegex(RuntimeError, "must not be a symlink"):
+                snapshot_sqlite(str(link), str(root / "snapshots"))
+
+    def test_backup_rejects_symlinked_destination_directory(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            outside = root / "outside"
+            outside.mkdir()
+            (root / "backups").symlink_to(outside, target_is_directory=True)
+            key = Fernet.generate_key().decode()
+            with patch.multiple(
+                backup_job.config,
+                PROJECT_ROOT=root,
+                BACKUP_DIR="backups",
+                BACKUP_ENCRYPTION_KEY=key,
+            ):
+                with patch.object(backup_job, "snapshot_sqlite") as snapshot:
+                    with self.assertRaisesRegex(RuntimeError, "must not be a symlink"):
+                        backup_job._run_backup()
+                    snapshot.assert_not_called()
+            self.assertEqual(list(outside.iterdir()), [])
+
     def test_retention_only_deletes_old_kota_kita_encrypted_backups(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
