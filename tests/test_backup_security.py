@@ -10,11 +10,33 @@ from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 
-from ai_workers.storage import encrypt_file, prune_old_files, snapshot_sqlite
+from ai_workers.storage import (
+    encrypt_file, is_sensitive_file, prune_old_files, snapshot_sqlite
+)
 from ai_workers import backup_job
 
 
 class BackupSecurityTests(unittest.TestCase):
+    def test_common_token_and_oauth_files_are_excluded(self):
+        names = (
+            "token.json",
+            "bot_token.txt",
+            "discord-token.json",
+            "telegram_token.json",
+            "oauth.json",
+            "service_account_key.json",
+            "client_secret.json",
+            "google_credentials.json",
+            "private-key.pem",
+        )
+        for name in names:
+            with self.subTest(name=name):
+                self.assertTrue(is_sensitive_file(Path(name)))
+
+        for name in ("daily-report.txt", "community-summary.md"):
+            with self.subTest(name=name):
+                self.assertFalse(is_sensitive_file(Path(name)))
+
     def test_missing_key_never_returns_plaintext_path(self):
         with TemporaryDirectory() as temp:
             source = Path(temp) / "backup.sqlite3"
@@ -120,6 +142,7 @@ class BackupSecurityTests(unittest.TestCase):
                 self.assertIn("state/violations.json", names)
                 self.assertIn("state/pending_punishments.json", names)
                 self.assertIn("reports/daily.txt", names)
+                self.assertTrue(manifest["reports_included"])
                 self.assertNotIn("reports/external.txt", names)
                 self.assertNotIn("reports/service-account.json", names)
                 self.assertNotIn("reports/client.p12", names)
