@@ -266,24 +266,8 @@ class AlternativeService:
             ensure_ascii=False,
         )
 
-        from . import config as runtime_config
-
-        if not runtime_config.INFERENCE_BASE_URL:
-            raise RuntimeError("Gemini INFERENCE_BASE_URL belum dikonfigurasi.")
-
-        if not runtime_config.INFERENCE_MODEL:
-            raise RuntimeError("Gemini INFERENCE_MODEL belum dikonfigurasi.")
-
-        if not runtime_config.INFERENCE_API_KEY:
-            raise RuntimeError("Gemini INFERENCE_API_KEY belum dikonfigurasi.")
-
-        logging.info(
-            "Mengirim alternatif ke Gemini: model=%s",
-            runtime_config.INFERENCE_MODEL,
-        )
-
         raw = await self.remote_model.chat(system, prompt)
-        method = "gemini"
+        method = self.remote_model.last_provider or "inference"
 
         # Pastikan respons berupa teks.
         if not isinstance(raw, str):
