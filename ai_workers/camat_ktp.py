@@ -4,11 +4,9 @@ import asyncio
 import json
 import logging
 import time
-from pathlib import Path
-
 import discord
 
-from ai_workers.rank import EXP_DB, get_exp_connection
+from ai_workers.rank import get_exp_connection
 
 def init_ktp_database():
     with get_exp_connection() as conn:
