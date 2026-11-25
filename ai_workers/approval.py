@@ -8,17 +8,31 @@ class RejectionReasonModal(discord.ui.Modal, title="Alasan penolakan"):
     reason = discord.ui.TextInput(label="Kenapa pengajuan ditolak?", style=discord.TextStyle.paragraph,
                                   min_length=3, max_length=1000, required=True,
                                   placeholder="Contoh: jadwal bentrok; cari waktu alternatif.")
-    def __init__(self, db: Database, settings: Settings, approval_id: str, on_rejected=None):
+    def __init__(
+        self,
+        db: Database,
+        settings: Settings,
+        approval_id: str,
+        on_rejected=None,
+        audit_action: str | None = None,
+    ):
         super().__init__(timeout=300)
         self.db, self.settings, self.approval_id = db, settings, approval_id
         self.on_rejected = on_rejected
+        self.audit_action = audit_action
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if interaction.user.id != self.settings.owner_id:
             await interaction.response.send_message("Hanya Owner yang dapat menolak pengajuan.", ephemeral=True)
             return
-        ok, message = self.db.decide_approval(self.approval_id, owner_id=self.settings.owner_id,
-                                             actor_id=interaction.user.id, decision="REJECTED", reason=str(self.reason.value))
+        ok, message = self.db.decide_approval(
+            self.approval_id,
+            owner_id=self.settings.owner_id,
+            actor_id=interaction.user.id,
+            decision="REJECTED",
+            reason=str(self.reason.value),
+            audit_action=self.audit_action,
+        )
         await interaction.response.send_message(message, ephemeral=True)
         if ok and interaction.message:
             await interaction.message.edit(view=None)
@@ -65,6 +79,7 @@ class ManagerProposalApprovalView(discord.ui.View):
         self.choose_marketing.custom_id = f"aiworker:choose_marketing:{approval_id}"
         self.choose_manager.custom_id = f"aiworker:choose_manager:{approval_id}"
         self.reject.custom_id = f"aiworker:reject_choice:{approval_id}"
+        self.reject_and_halt.custom_id = f"aiworker:reject_choice_halt:{approval_id}"
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.settings.owner_id:
@@ -105,6 +120,30 @@ class ManagerProposalApprovalView(discord.ui.View):
         await interaction.response.send_modal(
             RejectionReasonModal(
                 self.db, self.settings, self.approval_id, self.on_rejected
+            )
+        )
+
+    @discord.ui.button(
+        label="Tolak Keduanya & Hentikan",
+        style=discord.ButtonStyle.secondary,
+    )
+    async def reject_and_halt(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button,
+    ) -> None:
+        row = self.db.get_approval(self.approval_id)
+        if row is None or row["status"] != "PENDING":
+            await interaction.response.send_message(
+                "Pengajuan ini tidak lagi menunggu keputusan.", ephemeral=True
+            )
+            return
+        await interaction.response.send_modal(
+            RejectionReasonModal(
+                self.db,
+                self.settings,
+                self.approval_id,
+                audit_action="MANAGER_PROPOSAL_REJECTED_AND_HALTED",
             )
         )
 
