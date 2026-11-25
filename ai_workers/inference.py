@@ -35,10 +35,14 @@ class InferenceClient:
     """Try each free provider once, in the approved order."""
 
     def __init__(self, base_url=None, api_key=None, model=None, timeout=None):
+        gemini_base_url = (base_url or config.INFERENCE_BASE_URL).rstrip("/")
+        # Older .env files may still contain the OpenAI-compatible suffix.
+        if "generativelanguage.googleapis.com" in gemini_base_url:
+            gemini_base_url = gemini_base_url.removesuffix("/openai")
         self.primary = {
             "name": "Google Gemini",
             "kind": "gemini",
-            "base_url": (base_url or config.INFERENCE_BASE_URL).rstrip("/"),
+            "base_url": gemini_base_url,
             "api_key": config.INFERENCE_API_KEY if api_key is None else api_key,
             "model": model or config.INFERENCE_MODEL,
         }
