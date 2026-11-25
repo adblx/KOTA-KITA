@@ -78,6 +78,10 @@ def load_settings() -> dict:
         label: os.getenv(CHECK_NAME_ENV[label], label).strip()
         for label in CHECK_ENV
     }
+    check_ids = {
+        label: check_id_from_ping_url(os.environ[env_name], env_name)
+        for label, env_name in CHECK_ENV.items()
+    }
     if any(not name for name in checks.values()) or len({name.casefold() for name in checks.values()}) != len(checks):
         raise RuntimeError("Nama empat Healthchecks check wajib unik dan tidak boleh kosong.")
 
@@ -87,6 +91,7 @@ def load_settings() -> dict:
         "chat_id": required_int(CHAT_ID_RAW, "TELEGRAM_MONITOR_CHAT_ID"),
         "api_key": HEALTHCHECKS_API_KEY,
         "checks": checks,
+        "check_ids": check_ids,
         "poll_seconds": POLL_SECONDS,
         "db_path": DB_PATH,
     }
@@ -252,21 +257,24 @@ class TelegramMonitor:
         if not isinstance(body, dict) or not isinstance(body.get("checks"), list):
             raise RuntimeError("Healthchecks API returned an invalid response")
 
-        by_name = {}
+        by_id = {}
         for item in body["checks"]:
-            if isinstance(item, dict) and isinstance(item.get("name"), str):
-                by_name[item["name"].strip().casefold()] = item
+            if isinstance(item, dict) and isinstance(item.get("uuid"), str):
+                by_id[item["uuid"].strip()] = item
 
         matched = {}
-        for label, check_name in self.settings["checks"].items():
-            item = by_name.get(check_name.casefold())
+        for label, check_id in self.settings["check_ids"].items():
+            item = by_id.get(check_id)
             if item is not None:
-                matched[label] = item
+                expected_name = self.settings["checks"][label]
+                actual_name = item.get("name")
+                if isinstance(actual_name, str) and actual_name.strip().casefold() == expected_name.casefold():
+                    matched[label] = item
         return matched
 
     async def monitor_once(self):
         checks = await self.fetch_checks()
-        for name, check_id in self.settings["checks"].items():
+        for name in self.settings["checks"]:
             item = checks.get(name)
             if item is None:
                 logging.error("Healthchecks check tidak ditemukan: %s", name)
