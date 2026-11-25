@@ -151,7 +151,12 @@ class MonitorStore:
                 conn.execute("""
                     INSERT INTO status_events(check_name, old_status, new_status, occurred_at)
                     VALUES (?, ?, ?, ?)
-                """, (name, old_status, status, now))
+                """, (name, old_status, status, now))                conn.execute("""
+                    DELETE FROM status_events
+                    WHERE id NOT IN (
+                        SELECT id FROM status_events ORDER BY id DESC LIMIT 1000
+                    )
+                """)
         return old_status
 
     def get_statuses(self) -> list[dict]:
@@ -261,18 +266,17 @@ class TelegramMonitor:
             if status not in {"up", "down", "grace", "paused", "new"}:
                 status = "unknown"
             last_ping = item.get("last_ping")
-            old_status = await asyncio.to_thread(
-                self.store.update_status, name, status, last_ping
-            )
-
-            if old_status == status:
-                continue
-            if status == "down":
-                await self.send_alert(f"🔴 DOWN: {name}\nHealthchecks.io mendeteksi bot tidak mengirim heartbeat.")
-            elif status == "grace":
-                await self.send_alert(f"🟠 TERLAMBAT: {name}\nBot belum mengirim heartbeat; masih dalam grace period.")
-            elif status == "up" and old_status in {"down", "grace"}:
-                await self.send_alert(f"🟢 RECOVERED: {name}\nHeartbeat bot kembali normal.")
+            previous = await asyncio.to_thread(self.store.get_status, name)
+            old_status = previous["status"] if previous else None
+            if old_status != status:
+                if status == "down":
+                    await self.send_alert(f"🔴 DOWN: {name}\nHealthchecks.io mendeteksi bot tidak mengirim heartbeat.")
+                elif status == "grace":
+                    await self.send_alert(f"🟠 TERLAMBAT: {name}\nBot belum mengirim heartbeat; masih dalam grace period.")
+                elif status == "up" and old_status in {"down", "grace"}:
+                    await self.send_alert(f"🟢 RECOVERED: {name}\nHeartbeat bot kembali normal.")
+            # Save only after the alert succeeds, so transient Telegram failures retry.
+            await asyncio.to_thread(self.store.update_status, name, status, last_ping)
 
     async def monitor_loop(self):
         while True:
@@ -383,7 +387,10 @@ class TelegramMonitor:
         timeout = aiohttp.ClientTimeout(total=40)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             self.session = session
-            await self.send_alert("🟢 KOTA KITA Monitor aktif.")
+            try:
+                await self.send_alert("🟢 KOTA KITA Monitor aktif.")
+            except Exception as exc:
+                logging.warning("Notifikasi startup Telegram gagal: %s", type(exc).__name__)
             await asyncio.gather(self.monitor_loop(), self.telegram_loop())
 
 
