@@ -20,6 +20,7 @@ class BackupSecurityTests(unittest.TestCase):
     def test_common_token_and_oauth_files_are_excluded(self):
         names = (
             "token.json",
+            "token-prod.json",
             "bot_token.txt",
             "discord-token.json",
             "telegram_token.json",
