@@ -373,14 +373,14 @@ async def give_punishment(
             await member.timeout(until, reason=reason)
 
             jail = guild.get_channel(JAIL_CHANNEL_ID)
-
             jail_role = discord.utils.get(
                 guild.roles,
                 name="🔒narapidana"
             )
 
             if jail and jail_role:
-                await member.add_roles(jail_role, reason=reason)
+                # Record recovery before adding the role, so a crash cannot
+                # leave a jail role with no scheduled release.
                 pending_punishments.append({
                     "guild_id": guild.id,
                     "user_id": member.id,
@@ -389,6 +389,7 @@ async def give_punishment(
                     "expires_at": until.timestamp()
                 })
                 save_pending()
+                await member.add_roles(jail_role, reason=reason)
 
                 await jail.send(
                     f"{member.mention} dijebloskan ke penjara "
@@ -403,7 +404,6 @@ async def give_punishment(
                 datetime.datetime.now(datetime.timezone.utc).timestamp()
                 + duration
             )
-            await guild.ban(member, reason=reason)
             pending_punishments.append({
                 "guild_id": guild.id,
                 "user_id": member.id,
@@ -412,6 +412,7 @@ async def give_punishment(
                 "expires_at": expires
             })
             save_pending()
+            await guild.ban(member, reason=reason)
 
         elif action == "ban":
             await guild.ban(member, reason=reason)
