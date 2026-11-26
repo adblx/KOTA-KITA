@@ -234,7 +234,8 @@ class TelegramMonitor:
         url = f"https://api.telegram.org/bot{self.settings['bot_token']}/{method}"
         result = await self.api_json(url, payload=payload)
         if not result.get("ok"):
-            raise RuntimeError(f"Telegram API {method} failed")
+            description = result.get("description") or "unknown API error"
+            raise RuntimeError(f"Telegram API {method} failed: {description}")
         return result.get("result")
 
     async def send_alert(self, text: str):
@@ -410,7 +411,7 @@ class TelegramMonitor:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logging.error("Telegram polling gagal: %s", type(exc).__name__)
+                logging.error("Telegram polling gagal: %s", exc)
                 await asyncio.sleep(5)
 
     async def run(self):
@@ -420,7 +421,7 @@ class TelegramMonitor:
             try:
                 await self.send_alert("🟢 KOTA KITA Monitor aktif.")
             except Exception as exc:
-                logging.warning("Notifikasi startup Telegram gagal: %s", type(exc).__name__)
+                logging.warning("Notifikasi startup Telegram gagal: %s", exc)
             await asyncio.gather(self.monitor_loop(), self.telegram_loop())
 
 
