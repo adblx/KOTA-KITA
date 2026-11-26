@@ -10,7 +10,7 @@ from ai_workers.config import env_int
 
 
 CREATE_CHANNEL_ID = env_int("CAMAT_TEMP_VOICE_CREATE_CHANNEL_ID", 0, minimum=0)
-ROOM_PREFIX = "KOTA_KITA_TEMP_VOICE:"
+TEMP_ROOM_PREFIX = "🔊・"
 _GUILD_LOCKS: dict[int, asyncio.Lock] = {}
 
 # Cloudflare/IP-level 429 is not fixed by retrying immediately.
@@ -57,6 +57,7 @@ def _is_temp_room(
         and channel.id not in protected_ids
         and category_id is not None
         and channel.category_id == category_id
+        and channel.name.startswith(TEMP_ROOM_PREFIX)
         and _room_owner(channel) is not None
     )
 
@@ -130,7 +131,7 @@ async def on_temp_voice_state_update(
                 owner_overwrite.manage_channels = True
                 overwrites[member] = owner_overwrite
                 room = await guild.create_voice_channel(
-                    name=f"🔊・{member.display_name}'s room"[:100],
+                    name=f"{TEMP_ROOM_PREFIX}{member.display_name}'s room"[:100],
                     category=category,
                     bitrate=joined.bitrate,
                     user_limit=0,
@@ -236,8 +237,9 @@ async def handle_temp_voice_command(message: discord.Message, command: str, part
             if not name:
                 await message.reply("Format: `roomnama Nama Room`")
             else:
-                await room.edit(name=name[:100], reason="Pemilik mengganti nama temporary room")
-                await message.reply(f"Nama room diubah menjadi **{name[:100]}**.")
+                room_name = f"{TEMP_ROOM_PREFIX}{name}"[:100]
+                await room.edit(name=room_name, reason="Pemilik mengganti nama temporary room")
+                await message.reply(f"Nama room diubah menjadi **{name}**.")
 
         elif command == "roomlimit":
             if len(parts) != 2 or not parts[1].isdigit() or not 0 <= int(parts[1]) <= 99:
