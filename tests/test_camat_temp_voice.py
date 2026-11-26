@@ -136,13 +136,11 @@ def test_temp_voice_creates_room_and_moves_member_when_permissions_allow(monkeyp
         me=SimpleNamespace(guild_permissions=SimpleNamespace(manage_channels=True)),
         create_voice_channel=AsyncMock(return_value=room),
     )
-    member = SimpleNamespace(
-        bot=False,
-        guild=guild,
-        id=123,
-        display_name="Tester",
-        move_to=AsyncMock(),
-    )
+    member = FakeMember(123)
+    member.bot = False
+    member.guild = guild
+    member.display_name = "Tester"
+    member.move_to = AsyncMock()
 
     asyncio.run(temp_voice.on_temp_voice_state_update(
         member, SimpleNamespace(channel=None), SimpleNamespace(channel=trigger)
