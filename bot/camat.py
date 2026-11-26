@@ -121,25 +121,23 @@ bot.add_listener(on_member_join)
 
 
 async def connect_camat_voice(channel) -> bool:
-    voice = channel.guild.voice_client
-    if voice and voice.is_connected():
-        if voice.channel and voice.channel.id == channel.id:
-            logging.info("Pak Camat sudah terhubung ke voice channel %s.", channel.id)
-            return True
-        await voice.move_to(channel)
-        logging.info("Pak Camat berpindah ke voice channel %s.", channel.id)
-        return True
-
-    if voice:
-        await voice.disconnect(force=True)
-
     for attempt in range(1, 4):
         try:
-            await channel.connect(
-                self_deaf=True,
-                self_mute=True,
-                reconnect=True,
-            )
+            voice = channel.guild.voice_client
+            if voice and voice.is_connected():
+                if voice.channel and voice.channel.id == channel.id:
+                    logging.info("Pak Camat sudah terhubung ke voice channel %s.", channel.id)
+                    return True
+                await voice.move_to(channel)
+            else:
+                if voice:
+                    await voice.disconnect(force=True)
+                await channel.connect(
+                    self_deaf=True,
+                    self_mute=True,
+                    reconnect=True,
+                )
+
             logging.info(
                 "Pak Camat berhasil masuk voice: %s (ID=%s).",
                 channel.name,
@@ -154,6 +152,12 @@ async def connect_camat_voice(channel) -> bool:
                 channel.id,
                 attempt,
             )
+            voice = channel.guild.voice_client
+            if voice and not voice.is_connected():
+                try:
+                    await voice.disconnect(force=True)
+                except (discord.ClientException, discord.HTTPException):
+                    logging.exception("Pak Camat gagal membersihkan voice client yang terputus.")
             if attempt < 3:
                 await asyncio.sleep(5 * attempt)
 
