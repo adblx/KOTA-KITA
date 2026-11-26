@@ -229,7 +229,9 @@ def download_file(file_id: str, destination: str) -> str:
     token = _access_token()
     response = requests.get(
         f"{API_URL}/files/{file_id}", headers=_headers(token),
-        params={"alt": "media"}, stream=True, timeout=(15, 180),
+        params={"alt": "media", "supportsAllDrives": "true"},
+        stream=True,
+        timeout=(15, 180),
     )
     response.raise_for_status()
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
