@@ -266,24 +266,8 @@ class AlternativeService:
             ensure_ascii=False,
         )
 
-        from . import config as runtime_config
-
-        if not runtime_config.INFERENCE_BASE_URL:
-            raise RuntimeError("Gemini INFERENCE_BASE_URL belum dikonfigurasi.")
-
-        if not runtime_config.INFERENCE_MODEL:
-            raise RuntimeError("Gemini INFERENCE_MODEL belum dikonfigurasi.")
-
-        if not runtime_config.INFERENCE_API_KEY:
-            raise RuntimeError("Gemini INFERENCE_API_KEY belum dikonfigurasi.")
-
-        logging.info(
-            "Mengirim alternatif ke Gemini: model=%s",
-            runtime_config.INFERENCE_MODEL,
-        )
-
         raw = await self.remote_model.chat(system, prompt)
-        method = "gemini"
+        method = self.remote_model.last_provider or "inference"
 
         # Pastikan respons berupa teks.
         if not isinstance(raw, str):
@@ -296,10 +280,9 @@ class AlternativeService:
         # Catat respons secara terbatas untuk diagnosis.
         # Jangan mencatat API key atau header autentikasi.
         logging.info(
-            "Respons alternatif AI: method=%s, length=%d, preview=%r",
+            "Respons alternatif AI diterima: method=%s, length=%d",
             method,
             len(raw),
-            raw[:500],
         )
 
         if not raw:
@@ -345,9 +328,8 @@ class AlternativeService:
 
             if not match:
                 logging.error(
-                    "Respons AI tidak mengandung objek JSON. "
-                    "Preview=%r",
-                    raw[:1000],
+                    "Respons AI tidak mengandung objek JSON (length=%d).",
+                    len(raw),
                 )
                 raise ValueError(
                     "Model tidak mengembalikan JSON valid"
@@ -365,9 +347,9 @@ class AlternativeService:
 
             except json.JSONDecodeError as exc:
                 logging.error(
-                    "JSON hasil ekstraksi tidak valid: %s; preview=%r",
+                    "JSON hasil ekstraksi tidak valid: %s (response length=%d).",
                     exc,
-                    raw[:1000],
+                    len(raw),
                 )
                 raise ValueError(
                     "JSON respons AI tidak dapat diproses"

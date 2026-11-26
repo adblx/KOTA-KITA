@@ -243,17 +243,43 @@ async def voice_points_loop(bot, announce_level_up):
         )
 
 
+_voice_start_task = None
+
+
 def start_voice_points_loop(bot, announce_level_up):
+    global _voice_start_task
+
     if voice_points_loop.is_running():
+        return
+    if _voice_start_task is not None and not _voice_start_task.done():
         return
 
     async def start_when_ready():
         await bot.wait_until_ready()
 
-        if not voice_points_loop.is_running():
+        if not bot.is_closed() and not voice_points_loop.is_running():
             voice_points_loop.start(bot, announce_level_up)
 
-    asyncio.create_task(start_when_ready())
+    _voice_start_task = asyncio.create_task(start_when_ready())
+
+
+async def stop_voice_points_loop():
+    global _voice_start_task
+
+    tasks_to_wait = []
+    if _voice_start_task is not None:
+        if not _voice_start_task.done():
+            _voice_start_task.cancel()
+        tasks_to_wait.append(_voice_start_task)
+        _voice_start_task = None
+
+    loop_task = voice_points_loop.get_task()
+    if loop_task is not None:
+        voice_points_loop.cancel()
+        tasks_to_wait.append(loop_task)
+
+    if tasks_to_wait:
+        await asyncio.gather(*tasks_to_wait, return_exceptions=True)
 
 
 async def on_voice_state_update(member, before, after):

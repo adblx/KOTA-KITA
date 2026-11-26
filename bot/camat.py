@@ -45,7 +45,7 @@ from ai_workers.camat_ktp import (
 from ai_workers.camat_simulation import SimulasiMemberView
 from ai_workers.camat_voice import (
     announce_level_up as _announce_level_up,
-    start_voice_points_loop, on_voice_state_update,
+    start_voice_points_loop, stop_voice_points_loop, on_voice_state_update,
 )
 
 logging.basicConfig(
@@ -94,11 +94,11 @@ bot = CamatBot(
 )
 @bot.event
 async def on_command_error(ctx, error):
+    command_name = ctx.command.qualified_name if ctx.command else "unknown"
     logging.error(
-        "[CAMAT COMMAND ERROR] Command=%r | Error=%r",
-        ctx.message.content,
-        error,
-        exc_info=(type(error), error, error.__traceback__)
+        "[CAMAT COMMAND ERROR] Command=%s | ErrorType=%s",
+        command_name,
+        type(error).__name__,
     )
 
 
@@ -275,11 +275,10 @@ async def tes_camat(ctx):
 @bot.event
 async def on_message(message):
 
-    logging.info(
-        "[CAMAT MESSAGE] Author=%s | Content=%r | Channel=%s",
-        message.author,
-        message.content,
-        message.channel.id
+    logging.debug(
+        "[CAMAT MESSAGE] AuthorID=%s | ChannelID=%s",
+        message.author.id,
+        message.channel.id,
     )
 
     if message.author.bot:
@@ -500,9 +499,15 @@ async def tes_camat_error(ctx, error):
 
     logging.error(
         "Perintah tes Pak Camat gagal: %s",
-        error,
-        exc_info=error
+        type(error).__name__,
     )
+
+
+async def shutdown():
+    """Stop voice worker tasks before replacing this bot instance."""
+    await stop_voice_points_loop()
+    if not bot.is_closed():
+        await bot.close()
 
 
 # ==================================================

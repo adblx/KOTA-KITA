@@ -1,13 +1,12 @@
 
 from __future__ import annotations
 
-import os
-
 import discord
+from ai_workers.config import env_int
 
 
 COMMAND_NAME = "apart"
-CHANNEL_ID = int(os.getenv("CAMAT_FIND_VOICE_CHANNEL_ID", "0") or 0)
+CHANNEL_ID = env_int("CAMAT_FIND_VOICE_CHANNEL_ID", 0, minimum=0)
 
 
 async def handle_find_voice_command(

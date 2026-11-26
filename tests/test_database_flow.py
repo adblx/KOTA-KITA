@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import os
 from concurrent.futures import ThreadPoolExecutor
 
 from ai_workers.database import Database
@@ -13,6 +14,10 @@ class DatabaseFlowTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_database_file_permissions_are_private(self):
+        if os.name == "posix":
+            self.assertEqual(self.db.path.stat().st_mode & 0o777, 0o600)
 
     def test_owner_selection_hands_off_only_selected_marketing_section(self):
         description = (

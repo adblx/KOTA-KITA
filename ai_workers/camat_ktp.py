@@ -3,19 +3,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import sqlite3
 import time
-from pathlib import Path
-
 import discord
 
-from ai_workers.rank import EXP_DB
+from ai_workers.rank import get_exp_connection
 
 def init_ktp_database():
-    db_path = Path(EXP_DB)
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-
-    with sqlite3.connect(str(db_path)) as conn:
+    with get_exp_connection() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS ktp_profiles (
                 guild_id INTEGER NOT NULL,
@@ -31,8 +25,7 @@ def init_ktp_database():
 
 
 def get_ktp_profile(guild_id: int, user_id: int):
-    with sqlite3.connect(str(EXP_DB)) as conn:
-        conn.row_factory = sqlite3.Row
+    with get_exp_connection() as conn:
         row = conn.execute("""
             SELECT gender, description, family_json, relationships_json
             FROM ktp_profiles
@@ -66,7 +59,7 @@ def save_ktp_profile(
     family: list,
     relationships: list,
 ):
-    with sqlite3.connect(str(EXP_DB)) as conn:
+    with get_exp_connection() as conn:
         conn.execute("""
             INSERT INTO ktp_profiles (
                 guild_id,

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+from contextlib import contextmanager
 import uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -28,15 +30,27 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def connect(self):
         con = sqlite3.connect(self.path, timeout=15)
         con.row_factory = sqlite3.Row
+        con.execute("PRAGMA busy_timeout = 15000")
         con.execute("PRAGMA foreign_keys = ON")
-        con.execute("PRAGMA journal_mode = WAL")
-        return con
+        try:
+            with con:
+                yield con
+        finally:
+            if os.name == "posix":
+                for suffix in ("", "-wal", "-shm"):
+                    path = Path(str(self.path) + suffix)
+                    if path.exists():
+                        os.chmod(path, 0o600)
+            con.close()
 
     def _init_schema(self) -> None:
         with self.connect() as con:
+            con.execute("PRAGMA journal_mode = WAL")
+            con.execute("PRAGMA synchronous = NORMAL")
             con.executescript("""
             CREATE TABLE IF NOT EXISTS tasks (
                 task_id TEXT PRIMARY KEY,
@@ -105,6 +119,15 @@ class Database:
                 message_url TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS marketing_publication_incidents (
+                task_id TEXT PRIMARY KEY REFERENCES tasks(task_id),
+                action_key TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('OPEN','RESOLVED')),
+                decision TEXT,
+                decided_by TEXT,
+                decided_at TEXT,
+                created_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS manager_report_processing (
                 guild_id TEXT NOT NULL,
@@ -1108,6 +1131,92 @@ class Database:
                  message_url, now, task_id),
             )
             return updated.rowcount == 1
+
+    def mark_marketing_publication_uncertain(self, task_id: str, action_key: str) -> bool:
+        """Keep the idempotency reservation locked until an Owner resolves uncertainty."""
+        now = iso()
+        with self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute(
+                "SELECT status FROM marketing_publications WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            if row is None or row["status"] != "RESERVED":
+                return False
+            con.execute(
+                """INSERT INTO marketing_publication_incidents
+                   (task_id, action_key, status, created_at)
+                   VALUES (?, ?, 'OPEN', ?)
+                   ON CONFLICT(task_id) DO NOTHING""",
+                (task_id, action_key, now),
+            )
+            con.execute(
+                """INSERT INTO audit_log
+                   (at, actor_id, action, task_id, details_json)
+                   VALUES (?, 'Marketing', 'PUBLICATION_STATE_UNCERTAIN', ?, ?)""",
+                (now, task_id, json.dumps({"action_key": action_key}, ensure_ascii=False)),
+            )
+            return True
+
+    def resolve_marketing_publication_incident(
+        self, task_id: str, *, decision: str, owner_id: str
+    ) -> tuple[bool, str]:
+        """Apply one audited Owner decision; no repeated decisions are accepted."""
+        if decision not in {"PUBLISHED", "RETRY"}:
+            return False, "Keputusan harus PUBLISHED atau RETRY."
+        now = iso()
+        with self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            incident = con.execute(
+                "SELECT status FROM marketing_publication_incidents WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            if incident is None or incident["status"] != "OPEN":
+                return False, "Insiden tidak ditemukan atau sudah diputuskan."
+            publication = con.execute(
+                "SELECT action_key, status FROM marketing_publications WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            if publication is None or publication["status"] != "RESERVED":
+                return False, "Reservasi publikasi tidak lagi berada pada status tidak pasti."
+            if decision == "PUBLISHED":
+                con.execute(
+                    """UPDATE marketing_publications SET status='PUBLISHED', updated_at=?
+                       WHERE task_id=? AND status='RESERVED'""", (now, task_id)
+                )
+                con.execute(
+                    """UPDATE tasks SET status='COMPLETED', result=?, updated_at=?
+                       WHERE task_id=?""",
+                    ("Owner mengonfirmasi publikasi sudah terbit; bukti pesan perlu diperiksa manual.", now, task_id),
+                )
+            else:
+                con.execute(
+                    """UPDATE marketing_publications SET status='FAILED', updated_at=?
+                       WHERE task_id=? AND status='RESERVED'""", (now, task_id)
+                )
+                con.execute(
+                    """UPDATE tasks SET status='APPROVED', result=?, updated_at=?
+                       WHERE task_id=?""",
+                    ("Owner mengizinkan retry setelah memeriksa bahwa publikasi belum terbit.", now, task_id),
+                )
+            con.execute(
+                """UPDATE marketing_publication_incidents
+                   SET status='RESOLVED', decision=?, decided_by=?, decided_at=?
+                   WHERE task_id=? AND status='OPEN'""",
+                (decision, str(owner_id), now, task_id),
+            )
+            con.execute(
+                """INSERT INTO audit_log
+                   (at, actor_id, action, task_id, details_json)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (now, str(owner_id), "MARKETING_PUBLICATION_OWNER_DECISION", task_id,
+                 json.dumps({"decision": decision, "action_key": publication["action_key"]}, ensure_ascii=False)),
+            )
+            return True, (
+                "Status publikasi ditandai sudah terbit."
+                if decision == "PUBLISHED"
+                else "Retry diizinkan Owner; tugas dikembalikan ke antrean Marketing."
+            )
 
     def retry_failed_marketing_task(
         self,
