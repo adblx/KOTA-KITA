@@ -39,10 +39,11 @@ def _text_channels(guild: discord.Guild) -> list[discord.TextChannel]:
 
 
 def _create_embed(content: str) -> discord.Embed:
-    embed = discord.Embed(
+    return discord.Embed(
         description=content,
         color=EMBED_COLOR,
     )
+
 
 class _ChannelSelect(discord.ui.Select):
     def __init__(self, view: "_ChannelPicker", channels: list[discord.TextChannel]):
@@ -221,7 +222,7 @@ async def handle_message_command(
         return True
 
     if not _is_authorized(message.author):
-        await message.reply(
+        await message.channel.send(
             "Kamu tidak punya izin menggunakan fitur pengiriman pesan Pak Camat.",
             mention_author=False,
         )
@@ -231,14 +232,14 @@ async def handle_message_command(
     content = content.strip() if separator else ""
 
     if not content:
-        await message.reply(
+        await message.channel.send(
             "Format: `camatkirim <isi pesan>`",
             mention_author=False,
         )
         return True
 
     if len(content) > 2000:
-        await message.reply(
+        await message.channel.send(
             "Pesan terlalu panjang. Batas pesan adalah 2.000 karakter.",
             mention_author=False,
         )
@@ -246,7 +247,7 @@ async def handle_message_command(
 
     channels = _text_channels(message.guild)
     if not channels:
-        await message.reply(
+        await message.channel.send(
             "Tidak ada channel teks yang tersedia di server ini.",
             mention_author=False,
         )
@@ -260,7 +261,7 @@ async def handle_message_command(
     page_count = (len(channels) + PAGE_SIZE - 1) // PAGE_SIZE
 
     try:
-        view.message = await message.reply(
+        view.message = await message.channel.send(
             f"Pilih channel tujuan untuk Embed-mu. "
             f"({len(channels)} channel, {page_count} halaman)",
             view=view,
@@ -268,7 +269,7 @@ async def handle_message_command(
         )
     except discord.HTTPException:
         log.exception("Gagal menampilkan pemilih channel Pak Camat")
-        await message.reply(
+        await message.channel.send(
             "Menu pemilihan channel gagal ditampilkan. Periksa izin bot.",
             mention_author=False,
         )
