@@ -10,6 +10,7 @@ from ai_workers.config import env_int
 
 
 CREATE_CHANNEL_ID = env_int("CAMAT_TEMP_VOICE_CREATE_CHANNEL_ID", 0, minimum=0)
+TEMP_CATEGORY_ID = env_int("CAMAT_TEMP_VOICE_CATEGORY_ID", 0, minimum=0)
 TEMP_ROOM_PREFIX = "🔊・"
 _GUILD_LOCKS: dict[int, asyncio.Lock] = {}
 
@@ -35,7 +36,10 @@ def _room_owner(channel: discord.VoiceChannel) -> int | None:
     return None
 
 
-def _trigger_category_id(guild: discord.Guild) -> int | None:
+def _temp_room_category_id(guild: discord.Guild) -> int | None:
+    if TEMP_CATEGORY_ID:
+        category = guild.get_channel(TEMP_CATEGORY_ID)
+        return category.id if isinstance(category, discord.CategoryChannel) else None
     if not CREATE_CHANNEL_ID:
         return None
     trigger = guild.get_channel(CREATE_CHANNEL_ID)
@@ -116,9 +120,17 @@ async def on_temp_voice_state_update(
                 )
                 return
 
-            category = joined.category
-            if category is None:
-                logging.error("[TEMP VOICE] Channel pemicu harus berada di dalam kategori.")
+            category = (
+                guild.get_channel(TEMP_CATEGORY_ID)
+                if TEMP_CATEGORY_ID
+                else joined.category
+            )
+            if not isinstance(category, discord.CategoryChannel):
+                logging.error(
+                    "[TEMP VOICE] Kategori tujuan tidak ditemukan/invalid: %s. "
+                    "Periksa CAMAT_TEMP_VOICE_CATEGORY_ID.",
+                    TEMP_CATEGORY_ID or joined.category_id,
+                )
                 return
 
             bot_member = guild.me
@@ -213,7 +225,7 @@ async def on_temp_voice_state_update(
                 return
 
         old_channel = before.channel
-        trigger_category_id = _trigger_category_id(guild)
+        trigger_category_id = _temp_room_category_id(guild)
         if (
             old_channel
             and _is_temp_room(old_channel, trigger_category_id)
@@ -234,7 +246,7 @@ async def on_temp_voice_state_update(
 async def cleanup_temp_voice_rooms(bot: discord.Client) -> None:
     """Remove empty temporary rooms left behind after a bot restart."""
     for guild in bot.guilds:
-        trigger_category_id = _trigger_category_id(guild)
+        trigger_category_id = _temp_room_category_id(guild)
         if trigger_category_id is None:
             logging.warning(
                 "[TEMP VOICE] Cleanup dilewati untuk guild %s: channel pemicu "
@@ -264,7 +276,7 @@ async def handle_temp_voice_command(message: discord.Message, command: str, part
     voice_state = message.author.voice
     room = voice_state.channel if voice_state else None
     if not isinstance(room, discord.VoiceChannel) or not _is_temp_room(
-        room, _trigger_category_id(message.guild)
+        room, _temp_room_category_id(message.guild)
     ):
         await message.reply("Kamu harus berada di room voice sementara untuk memakai perintah ini.")
         return True
