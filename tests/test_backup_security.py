@@ -117,6 +117,26 @@ class BackupSecurityTests(unittest.TestCase):
                 int(kwargs["headers"]["Content-Length"]), len(uploaded)
             )
 
+    def test_drive_backup_listing_supports_shared_drives(self):
+        from unittest.mock import Mock
+
+        response = Mock()
+        response.json.return_value = {"files": [{"id": "backup-id"}]}
+        with (
+            patch.object(drive_backup, "_access_token", return_value="access"),
+            patch.object(
+                drive_backup, "ensure_backup_folders",
+                return_value={"DATABASE_UTAMA": "folder-id"},
+            ),
+            patch.object(drive_backup.requests, "get", return_value=response) as get,
+        ):
+            files = drive_backup.list_backups()
+
+        self.assertEqual(files, [{"id": "backup-id"}])
+        params = get.call_args.kwargs["params"]
+        self.assertEqual(params["supportsAllDrives"], "true")
+        self.assertEqual(params["includeItemsFromAllDrives"], "true")
+
     def test_snapshot_names_are_unique_and_integrity_checked(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
