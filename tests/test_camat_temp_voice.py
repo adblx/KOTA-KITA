@@ -119,7 +119,7 @@ def test_temp_voice_creation_stops_before_discord_call_when_permissions_missing(
     monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 100)
     trigger = type("FakeTrigger", (), {
         "id": 100,
-        "category": object(),
+        "category": SimpleNamespace(permissions_for=lambda member: SimpleNamespace(manage_channels=False)),
         "bitrate": 64000,
         "permissions_for": lambda self, member: SimpleNamespace(
             manage_channels=False, move_members=True
