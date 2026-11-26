@@ -65,6 +65,27 @@ The monitor stores only status transitions and its Telegram update offset. It do
 
 The Discord supervisor creates an encrypted full-system backup five minutes after startup, then once every 24 hours. If a backup fails, it logs the error and retries after one hour. Backups include SQLite snapshots, legacy Polisi JSON state when present, and report files; the optional Telegram Monitor database is included when it exists.
 
-Set `AI_BACKUP_ENCRYPTION_KEY` in the private runtime environment. Generate a Fernet-compatible 32-byte URL-safe Base64 key locally and keep it outside Git and Google Drive. New backups use streaming AES-256-GCM encryption and authenticated restore; older Fernet-encrypted backups remain restorable. Without this key, backup creation is blocked. Google Drive upload is optional and remains disabled unless `GOOGLE_DRIVE_ENABLED=true` and its OAuth settings and folder ID are configured.
+Set `AI_BACKUP_ENCRYPTION_KEY` in the private runtime environment. Generate a Fernet-compatible 32-byte URL-safe Base64 key locally and keep it outside Git and Google Drive. New backups use streaming AES-256-GCM encryption and authenticated restore; older Fernet-encrypted backups remain restorable. Without this key, encrypted backup creation is blocked. Keep the key private and retain a separate secure copy; a backup cannot be decrypted without it.
 
-Local retention keeps the three newest encrypted KOTA KITA backup archives and does not delete unrelated files. Restore is inspection-only: it decrypts into a new staging folder and verifies SQLite integrity and legacy Polisi state. It does not overwrite live production databases. Test restoration on a separate staging environment before any manual production recovery.
+### Google Drive configuration (Service Account)
+
+Drive upload is optional and disabled by default. To enable it on Wispbyte:
+
+1. Create a Google Cloud service account and enable the Google Drive API in its project.
+2. Create/download its JSON key and upload that file privately to the bot application directory. Do not commit it to Git, put it in the runtime ZIP, or paste its contents into chat.
+3. Create a dedicated parent folder in Google Drive and share that folder with the service account's `client_email` as **Editor**.
+4. Set these private environment values on Wispbyte:
+   - `GOOGLE_DRIVE_ENABLED=true`
+   - `GOOGLE_DRIVE_FOLDER_ID=<ID folder induk>`
+   - `GOOGLE_APPLICATION_CREDENTIALS=google-service-account.json` (or the actual private key-file path)
+5. Keep `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, and `GOOGLE_OAUTH_REFRESH_TOKEN` empty; this implementation authenticates with the Service Account JSON, not OAuth refresh tokens.
+
+At first upload the bot creates/reuses five folders inside the parent folder: `DATABASE_UTAMA`, `DATABASE_ALTERNATIF`, `ARSIP`, `KONFIGURASI`, and `MANIFEST_BACKUP`. Encrypted backup uploads are downloaded again and SHA-256 checked before they are treated as verified. The sanitized `env.example` may be stored in `KONFIGURASI`; the live `.env`, service-account JSON, bot tokens, and API keys must never be uploaded as plaintext.
+
+### DB1 / DB2 recovery
+
+The primary AI-worker database is `data/ai_workers.sqlite3`; the emergency database is `data/ai_workers_emergency.sqlite3`. DB2 is not a continuously mirrored database. It is activated only if startup integrity checks find DB1 unhealthy and a valid encrypted Drive backup can be recovered.
+
+Recovery preserves an encrypted forensic copy of the original DB1 (including existing WAL/SHM files) in `ARSIP`, restores a valid backup into isolated DB2, checks SQLite integrity, and verifies a new post-recovery backup before starting the four Discord bots against DB2. The original DB1 is not overwritten. If Drive credentials, encryption key, backup integrity, or verification are unavailable, startup fails closed rather than silently starting against an unverified database. Do not manually delete or rename DB1/DB2 during recovery.
+
+Local retention keeps the three newest encrypted KOTA KITA backup archives and does not delete unrelated files. Test restore and recovery on a separate staging environment before relying on it in production.
