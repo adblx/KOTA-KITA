@@ -112,11 +112,12 @@ async def on_temp_voice_state_update(
             if bot_member is None:
                 logging.error("[TEMP VOICE] Member bot tidak tersedia; room tidak dibuat.")
                 return
-            permissions = joined.permissions_for(bot_member)
-            missing = [
-                name for name in ("manage_channels", "move_members")
-                if not getattr(permissions, name, False)
-            ]
+            channel_permissions = joined.permissions_for(bot_member)
+            missing = []
+            if not bot_member.guild_permissions.manage_channels:
+                missing.append("manage_channels")
+            if not channel_permissions.move_members:
+                missing.append("move_members")
             if missing:
                 logging.error(
                     "[TEMP VOICE] Izin bot belum cukup pada channel pemicu: %s. "
