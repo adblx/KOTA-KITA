@@ -127,6 +127,7 @@ def test_temp_voice_creates_room_and_moves_member_when_permissions_allow(monkeyp
         name="Join to Create",
         category=category,
         bitrate=64000,
+        overwrites={},
         permissions_for=lambda member: SimpleNamespace(move_members=True),
     )
     room = SimpleNamespace(id=300)
