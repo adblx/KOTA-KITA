@@ -113,6 +113,46 @@ def test_cleanup_deletes_only_marked_empty_rooms_in_trigger_category(monkeypatch
     permanent_camat_voice.delete.assert_not_awaited()
 
 
+def test_temp_voice_creates_room_and_moves_member_when_permissions_allow(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 100)
+    monkeypatch.setattr(temp_voice, "_CREATE_COOLDOWN_UNTIL", 0.0)
+    monkeypatch.setattr(temp_voice, "_CREATE_RATE_LIMIT_HITS", 0)
+    category = SimpleNamespace(
+        permissions_for=lambda member: SimpleNamespace(manage_channels=True)
+    )
+    trigger = SimpleNamespace(
+        id=100,
+        name="Join to Create",
+        category=category,
+        bitrate=64000,
+        permissions_for=lambda member: SimpleNamespace(move_members=True),
+    )
+    room = SimpleNamespace(id=300)
+    guild = SimpleNamespace(
+        id=42,
+        me=SimpleNamespace(guild_permissions=SimpleNamespace(manage_channels=True)),
+        create_voice_channel=AsyncMock(return_value=room),
+    )
+    member = SimpleNamespace(
+        bot=False,
+        guild=guild,
+        id=123,
+        display_name="Tester",
+        move_to=AsyncMock(),
+    )
+
+    asyncio.run(temp_voice.on_temp_voice_state_update(
+        member, SimpleNamespace(channel=None), SimpleNamespace(channel=trigger)
+    ))
+
+    guild.create_voice_channel.assert_awaited_once()
+    member.move_to.assert_awaited_once_with(
+        room, reason="Memindahkan pemilik ke room sementara"
+    )
+
+
 def test_temp_voice_creation_stops_before_discord_call_when_permissions_missing(monkeypatch):
     from unittest.mock import AsyncMock
 
