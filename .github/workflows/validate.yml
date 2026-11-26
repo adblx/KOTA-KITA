@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - "fix/**"
+      - "release/**"
   pull_request:
     branches:
       - main
