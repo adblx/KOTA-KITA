@@ -22,7 +22,7 @@ The four Discord bots run under independent supervisors in one Python process. A
 
 Telegram Monitor runs as an independently supervised asyncio task inside `main.py`; it does not replace or block the four Discord bot supervisors. Keep the Telegram settings in the same private `.env`. The main runtime requirements already include `aiohttp` and `python-dotenv`.
 
-The monitor is optional at startup: if its required environment values are missing, it logs that it is disabled and the four Discord bots continue running. If its runtime fails after configuration succeeds, only the Telegram monitor task is retried. Do not set Wispbyte `PY_FILE` to `telegram_monitor.py`; keep the startup command `python main.py`.
+The monitor is independently supervised: if required environment values are missing or its runtime fails, it logs the reason and retries configuration/startup every 30 seconds. The four Discord bots continue running independently. Do not set Wispbyte `PY_FILE` to `telegram_monitor.py`; keep the startup command `python main.py`.
 
 ## Telegram Monitor (standalone)
 
