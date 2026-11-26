@@ -389,6 +389,31 @@ class BackupSecurityTests(unittest.TestCase):
             self.assertFalse((root / "escape.txt").exists())
             self.assertFalse((root / "restore").exists())
 
+    def test_drive_restore_never_uses_remote_filename_as_local_path(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            key = Fernet.generate_key().decode()
+            candidates = [
+                {"id": "drive-id", "name": "../../escaped.zip.enc", "createdTime": "2026-11-26T00:00:00Z"}
+            ]
+            with (
+                patch.multiple(
+                    backup_job.config,
+                    PROJECT_ROOT=root,
+                    DRIVE_ENABLED=True,
+                    BACKUP_ENCRYPTION_KEY=key,
+                ),
+                patch.object(backup_job, "list_backups", side_effect=[candidates, []]),
+                patch.object(backup_job, "download_file", side_effect=RuntimeError("stop after path check")) as download,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "No valid Google Drive backup"):
+                    backup_job.restore_latest_drive_backup(str(root / "restore"))
+
+            local_target = Path(download.call_args.args[1])
+            self.assertEqual(local_target.name, "candidate-0.zip.enc")
+            self.assertEqual(local_target.parent.parent, root)
+            self.assertFalse((root.parent / "escaped.zip.enc").exists())
+
     def test_backup_job_fails_before_snapshot_when_key_missing(self):
         with patch.object(backup_job.config, "BACKUP_ENCRYPTION_KEY", ""):
             with patch.object(backup_job, "snapshot_sqlite") as snapshot:
