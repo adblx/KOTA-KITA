@@ -338,7 +338,7 @@ def prepare_primary_database() -> None:
         raise RuntimeError("DB2 tidak boleh berupa symlink.")
     emergency.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
 
-    from ai_workers.backup_job import restore_latest_drive_backup
+    from ai_workers.backup_job import restore_latest_drive_backup, _run_backup
     from ai_workers.drive_backup import upload_file
     from ai_workers.storage import encrypt_file_streaming
 
@@ -376,8 +376,11 @@ def prepare_primary_database() -> None:
         os.replace(staged_db, emergency)
         os.environ["AI_WORKER_DB_PATH"] = str(emergency)
         config.DB_PATH = str(emergency)
+        post_recovery = _run_backup()
+        if not post_recovery.get("ok") or post_recovery.get("uploaded_count", 0) < 2:
+            raise RuntimeError("Post-recovery encrypted Drive backup was not verified.")
         logging.critical(
-            "DB2 emergency aktif dari backup Drive terverifikasi. DB1 asli tidak diubah: %s",
+            "DB2 emergency aktif; pre/post recovery archives terverifikasi di Drive. DB1 asli tidak diubah: %s",
             primary,
         )
     finally:
