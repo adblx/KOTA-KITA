@@ -74,6 +74,34 @@ def ensure_backup_folders(token: str | None = None) -> dict[str, str]:
     parent = config.DRIVE_FOLDER_ID
     if not parent:
         raise RuntimeError("GOOGLE_DRIVE_FOLDER_ID (KOTA_KITA_BACKUP parent) is missing.")
+    # Validate the configured parent before attempting child-folder creation.
+    parent_response = requests.get(
+        f"{API_URL}/files/{parent}",
+        headers=_headers(token),
+        params={
+            "fields": "id,name,mimeType,capabilities(canAddChildren)",
+            "supportsAllDrives": "true",
+        },
+        timeout=20,
+    )
+    try:
+        parent_response.raise_for_status()
+    except requests.HTTPError as exc:
+        detail = parent_response.text[:500]
+        raise RuntimeError(
+            "Google Drive parent folder is missing or inaccessible to the service account. "
+            f"Check GOOGLE_DRIVE_FOLDER_ID and share the folder with the service-account "
+            f"client_email as Editor. Google response: {detail}"
+        ) from exc
+    parent_info = parent_response.json()
+    if parent_info.get("mimeType") != "application/vnd.google-apps.folder":
+        raise RuntimeError("GOOGLE_DRIVE_FOLDER_ID must point to a Google Drive folder.")
+    if parent_info.get("capabilities", {}).get("canAddChildren") is False:
+        raise RuntimeError(
+            "The service account can access the Google Drive parent folder but cannot "
+            "create child folders. Grant it Editor access."
+        )
+
     result = {}
     for name in FOLDERS:
         response = requests.get(
@@ -82,6 +110,7 @@ def ensure_backup_folders(token: str | None = None) -> dict[str, str]:
             params={
                 "q": f"name='{name}' and '{parent}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false",
                 "fields": "files(id,name)", "pageSize": 100,
+                "supportsAllDrives": "true", "includeItemsFromAllDrives": "true",
             },
             timeout=20,
         )
@@ -94,7 +123,7 @@ def ensure_backup_folders(token: str | None = None) -> dict[str, str]:
             f"{API_URL}/files",
             headers={**_headers(token), "Content-Type": "application/json"},
             json={"name": name, "mimeType": "application/vnd.google-apps.folder", "parents": [parent]},
-            params={"fields": "id,name"},
+            params={"fields": "id,name", "supportsAllDrives": "true"},
             timeout=20,
         )
         created.raise_for_status()
