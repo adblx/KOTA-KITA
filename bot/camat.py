@@ -167,6 +167,29 @@ async def connect_camat_voice(channel) -> bool:
 @bot.event
 async def on_ready():
     print(f"Pak Camat online sebagai {bot.user}")
+    from ai_workers.camat_temp_voice import CREATE_CHANNEL_ID
+    trigger = bot.get_channel(CREATE_CHANNEL_ID) if CREATE_CHANNEL_ID else None
+    if not CREATE_CHANNEL_ID:
+        logging.error(
+            "[TEMP VOICE] CAMAT_TEMP_VOICE_CREATE_CHANNEL_ID belum diisi. "
+            "Fitur Join-to-Create tidak akan membuat room."
+        )
+    elif trigger is None:
+        logging.error(
+            "[TEMP VOICE] Channel pemicu ID=%s tidak ditemukan di cache bot. "
+            "Periksa ID, guild, dan akses bot.",
+            CREATE_CHANNEL_ID,
+        )
+    elif not isinstance(trigger, discord.VoiceChannel):
+        logging.error(
+            "[TEMP VOICE] ID pemicu=%s bukan voice channel (type=%s).",
+            CREATE_CHANNEL_ID, type(trigger).__name__,
+        )
+    else:
+        logging.info(
+            "[TEMP VOICE] Konfigurasi trigger valid: guild=%s channel=%s kategori=%s",
+            trigger.guild.id, trigger.id, trigger.category_id,
+        )
     await cleanup_temp_voice_rooms(bot)
 
     if getattr(bot, "role_creation_service", None):
