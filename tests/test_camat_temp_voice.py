@@ -54,3 +54,29 @@ def test_temp_room_detection_disabled_without_trigger_channel(monkeypatch):
     channel = FakeVoiceChannel(300, 10, {owner: overwrite})
 
     assert not temp_voice._is_temp_room(channel, 10)
+
+async def test_room_commands_reject_permanent_voice_channel_without_error(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(temp_voice.discord, "VoiceChannel", FakeVoiceChannel)
+    monkeypatch.setattr(temp_voice.discord, "Member", FakeMember)
+    monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 100)
+    monkeypatch.setenv("CAMAT_VOICE_CHANNEL_ID", "200")
+    owner = FakeMember(12345)
+    permanent = FakeVoiceChannel(200, 10, {})
+    trigger = FakeVoiceChannel(100, 10, {})
+    guild = type("FakeGuild", (), {
+        "get_channel": lambda self, channel_id: trigger if channel_id == 100 else None,
+    })()
+    message = type("FakeMessage", (), {})()
+    message.author = owner
+    message.author.voice = SimpleNamespace(channel=permanent)
+    message.guild = guild
+    message.reply = AsyncMock()
+
+    handled = await temp_voice.handle_temp_voice_command(
+        message, "roomnama", ["roomnama"]
+    )
+
+    assert handled is True
+    message.reply.assert_awaited_once()
