@@ -93,6 +93,19 @@ async def on_temp_voice_state_update(
     guild = member.guild
     async with _guild_lock(guild.id):
         joined = after.channel
+        if joined and joined != before.channel:
+            if not CREATE_CHANNEL_ID:
+                logging.error(
+                    "[TEMP VOICE] Trigger belum dikonfigurasi "
+                    "(CAMAT_TEMP_VOICE_CREATE_CHANNEL_ID=0/kosong). "
+                    "Member=%s masuk channel=%s (%s); samakan ID ini dengan channel pemicu.",
+                    member.id, joined.name, joined.id,
+                )
+            elif joined.id == CREATE_CHANNEL_ID:
+                logging.info(
+                    "[TEMP VOICE] Trigger terdeteksi: guild=%s member=%s channel=%s",
+                    guild.id, member.id, joined.id,
+                )
         if CREATE_CHANNEL_ID and joined and joined.id == CREATE_CHANNEL_ID:
             remaining = _create_cooldown_remaining()
             if remaining:
@@ -112,12 +125,16 @@ async def on_temp_voice_state_update(
             if bot_member is None:
                 logging.error("[TEMP VOICE] Member bot tidak tersedia; room tidak dibuat.")
                 return
+            # Manage Channels is evaluated on the trigger's category because
+            # channel overwrites can change the bot's effective permission.
+            permission_source = category
+            category_permissions = permission_source.permissions_for(bot_member)
             channel_permissions = joined.permissions_for(bot_member)
             missing = []
-            if not bot_member.guild_permissions.manage_channels:
-                missing.append("manage_channels")
+            if not category_permissions.manage_channels:
+                missing.append("manage_channels (kategori trigger)")
             if not channel_permissions.move_members:
-                missing.append("move_members")
+                missing.append("move_members (channel trigger)")
             if missing:
                 logging.error(
                     "[TEMP VOICE] Izin bot belum cukup pada channel pemicu: %s. "
@@ -166,9 +183,19 @@ async def on_temp_voice_state_update(
                 )
             except (discord.Forbidden, discord.HTTPException):
                 logging.exception(
-                    "[TEMP VOICE] Room %s berhasil dibuat, tetapi member gagal dipindahkan.",
-                    room.id,
+                    "[TEMP VOICE] Room berhasil dibuat tetapi pemindahan member gagal. "
+                    "guild=%s room=%s member=%s; room akan dibersihkan.",
+                    guild.id, room.id, member.id,
                 )
+                try:
+                    await room.delete(reason="Pembersihan room karena pemilik gagal dipindahkan")
+                except discord.NotFound:
+                    pass
+                except (discord.Forbidden, discord.HTTPException):
+                    logging.exception(
+                        "[TEMP VOICE] Room yatim %s gagal dihapus setelah pemindahan gagal.",
+                        room.id,
+                    )
                 return
 
         old_channel = before.channel
