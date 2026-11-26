@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 
 import discord
@@ -34,11 +35,28 @@ def _room_owner(channel: discord.VoiceChannel) -> int | None:
     return None
 
 
-def _is_temp_room(channel: discord.abc.GuildChannel) -> bool:
-    # The Join-to-Create trigger is a permanent channel, never a generated room.
+def _trigger_category_id(guild: discord.Guild) -> int | None:
+    if not CREATE_CHANNEL_ID:
+        return None
+    trigger = guild.get_channel(CREATE_CHANNEL_ID)
+    return trigger.category_id if isinstance(trigger, discord.VoiceChannel) else None
+
+
+def _is_temp_room(
+    channel: discord.abc.GuildChannel,
+    category_id: int | None,
+) -> bool:
+    # Fail closed: only inspect rooms in the configured Join-to-Create category.
+    protected_ids = {CREATE_CHANNEL_ID}
+    raw_voice_id = os.getenv("CAMAT_VOICE_CHANNEL_ID", "").strip()
+    if raw_voice_id.isdigit():
+        protected_ids.add(int(raw_voice_id))
     return (
-        isinstance(channel, discord.VoiceChannel)
-        and channel.id != CREATE_CHANNEL_ID
+        bool(CREATE_CHANNEL_ID)
+        and isinstance(channel, discord.VoiceChannel)
+        and channel.id not in protected_ids
+        and category_id is not None
+        and channel.category_id == category_id
         and _room_owner(channel) is not None
     )
 
@@ -89,6 +107,23 @@ async def on_temp_voice_state_update(
                 logging.error("[TEMP VOICE] Channel pemicu harus berada di dalam kategori.")
                 return
 
+            bot_member = guild.me
+            if bot_member is None:
+                logging.error("[TEMP VOICE] Member bot tidak tersedia; room tidak dibuat.")
+                return
+            permissions = joined.permissions_for(bot_member)
+            missing = [
+                name for name in ("manage_channels", "move_members")
+                if not getattr(permissions, name, False)
+            ]
+            if missing:
+                logging.error(
+                    "[TEMP VOICE] Izin bot belum cukup pada channel pemicu: %s. "
+                    "Room tidak dibuat agar tidak meninggalkan room kosong.",
+                    ", ".join(missing),
+                )
+                return
+
             try:
                 overwrites = dict(joined.overwrites)
                 owner_overwrite = overwrites.get(member, discord.PermissionOverwrite())
@@ -135,7 +170,12 @@ async def on_temp_voice_state_update(
                 return
 
         old_channel = before.channel
-        if old_channel and _is_temp_room(old_channel) and not old_channel.members:
+        trigger_category_id = _trigger_category_id(guild)
+        if (
+            old_channel
+            and _is_temp_room(old_channel, trigger_category_id)
+            and not old_channel.members
+        ):
             try:
                 await old_channel.delete(reason="Temporary voice room kosong")
                 logging.info(
@@ -151,8 +191,16 @@ async def on_temp_voice_state_update(
 async def cleanup_temp_voice_rooms(bot: discord.Client) -> None:
     """Remove empty temporary rooms left behind after a bot restart."""
     for guild in bot.guilds:
+        trigger_category_id = _trigger_category_id(guild)
+        if trigger_category_id is None:
+            logging.warning(
+                "[TEMP VOICE] Cleanup dilewati untuk guild %s: channel pemicu "
+                "tidak ditemukan atau belum dikonfigurasi.",
+                guild.id,
+            )
+            continue
         for channel in list(guild.voice_channels):
-            if _is_temp_room(channel) and not channel.members:
+            if _is_temp_room(channel, trigger_category_id) and not channel.members:
                 try:
                     await channel.delete(reason="Membersihkan temporary voice room kosong setelah restart")
                 except discord.NotFound:
