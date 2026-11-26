@@ -143,7 +143,7 @@ def upload_file(path: str, folder_id: str | None = None, category: str = "DATABA
         UPLOAD_URL,
         headers={**_headers(token), "Content-Type": f"multipart/related; boundary={boundary}", "Content-Length": str(length)},
         data=body(),
-        params={"fields": "id,name,mimeType,size,createdTime,description,parents"},
+        params={"uploadType": "multipart", "fields": "id,name,mimeType,size,createdTime,description,parents"},
         timeout=(15, 180),
     )
     response.raise_for_status()
