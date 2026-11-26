@@ -104,10 +104,11 @@ class BackupSecurityTests(unittest.TestCase):
                 patch.object(
                     drive_backup.requests, "get",
                     return_value=Mock(iter_content=Mock(return_value=[content])),
-                ),
+                ) as get,
             ):
                 result = drive_backup.upload_file(str(source))
             self.assertEqual(result["id"], "drive-file-id")
+            self.assertEqual(get.call_args.kwargs["params"]["supportsAllDrives"], "true")
             kwargs = post.call_args.kwargs
             self.assertNotIsInstance(kwargs["data"], (bytes, bytearray))
             uploaded = b"".join(kwargs["data"])
