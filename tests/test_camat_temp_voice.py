@@ -11,8 +11,13 @@ class FakeVoiceChannel:
         self.members = members or []
 
 
+class FakeMember:
+    def __init__(self, member_id):
+        self.id = member_id
+
+
 def owner_overwrite():
-    owner = SimpleNamespace(id=12345)
+    owner = FakeMember(12345)
     return owner, SimpleNamespace(manage_channels=True)
 
 
