@@ -99,7 +99,12 @@ class BackupSecurityTests(unittest.TestCase):
                 patch.object(drive_backup.config, "DRIVE_ENABLED", True),
                 patch.object(drive_backup.config, "DRIVE_FOLDER_ID", "folder"),
                 patch.object(drive_backup, "_access_token", return_value="access"),
+                patch.object(drive_backup, "ensure_backup_folders", return_value={"DATABASE_UTAMA": "folder"}),
                 patch.object(drive_backup.requests, "post", return_value=response) as post,
+                patch.object(
+                    drive_backup.requests, "get",
+                    return_value=Mock(iter_content=Mock(return_value=[content])),
+                ),
             ):
                 result = drive_backup.upload_file(str(source))
             self.assertEqual(result["id"], "drive-file-id")
