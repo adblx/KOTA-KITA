@@ -1487,6 +1487,7 @@ Skema JSON wajib:
 
         message = None
         publication_reserved = False
+        action_key = None
         try:
             # Hanya menerima tugas publikasi konten komunitas.
             if "PUBLISH_COMMUNITY_CONTENT" not in description:
@@ -1694,18 +1695,33 @@ Skema JSON wajib:
                 task_id, type(exc).__name__,
             )
 
-            # Hanya lepaskan reservasi jika Discord belum mengembalikan pesan.
-            # Jika message sudah ada, RESERVED dipertahankan agar retry tidak
-            # mengirim duplikat ketika penyimpanan hasil mengalami gangguan.
+            # Network timeout saat send tidak membuktikan pesan gagal terbit.
+            # Kunci reservasi, minta keputusan Owner, dan jangan retry otomatis.
             if publication_reserved and message is None:
                 try:
-                    self.db.finish_marketing_publication(
-                        task_id,
-                        success=False,
+                    self.db.mark_marketing_publication_uncertain(
+                        task_id, action_key or "unknown"
                     )
+                    approval_id = self.settings.approval_channel_id
+                    approval_channel = (
+                        self.bot.get_channel(approval_id) if approval_id else None
+                    )
+                    if approval_channel is None and approval_id:
+                        approval_channel = await self.bot.fetch_channel(approval_id)
+                    if isinstance(approval_channel, discord.TextChannel):
+                        await approval_channel.send(
+                            "**INSIDEN PUBLIKASI AI MARKETING — PERLU KEPUTUSAN OWNER**\n"
+                            f"Task: `{task_id}`\n"
+                            f"Judul: {title[:180]}\n"
+                            "Status Discord tidak dapat dipastikan. Tidak ada retry otomatis. "
+                            "Periksa kanal publikasi, lalu gunakan salah satu perintah Owner:\n"
+                            f"`marketingresolve {task_id} PUBLISHED` — jika sudah terbit\n"
+                            f"`marketingresolve {task_id} RETRY` — jika dipastikan belum terbit.",
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
                 except Exception:
                     logging.exception(
-                        "Gagal memperbarui publication guard untuk %s",
+                        "Gagal mencatat/mengirim insiden publikasi tidak pasti: %s",
                         task_id,
                     )
 
@@ -1981,6 +1997,22 @@ Skema JSON wajib:
             f"Status: **{task['status']}**\n"
             f"Update: {task['updated_at']}\n"
             f"Hasil:\n```{result[:1000]}```",
+            mention_author=False,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @commands.command(name="marketingresolve")
+    async def marketing_resolve(self, ctx, task_id: str, decision: str):
+        if not self.is_owner(ctx.author.id):
+            return await ctx.reply("Khusus Owner.")
+        if not task_id.isalnum() or len(task_id) != 32:
+            return await ctx.reply("Format Task ID tidak valid.")
+        decision = decision.strip().upper()
+        success, message = self.db.resolve_marketing_publication_incident(
+            task_id, decision=decision, owner_id=str(ctx.author.id)
+        )
+        await ctx.reply(
+            message,
             mention_author=False,
             allowed_mentions=discord.AllowedMentions.none(),
         )
