@@ -133,6 +133,8 @@ async def on_temp_voice_state_update(
             missing = []
             if not category_permissions.manage_channels:
                 missing.append("manage_channels (kategori trigger)")
+            if not category_permissions.manage_roles:
+                missing.append("manage_roles (untuk permission overwrite pemilik)")
             if not channel_permissions.move_members:
                 missing.append("move_members (channel trigger)")
             if missing:
@@ -144,20 +146,32 @@ async def on_temp_voice_state_update(
                 return
 
             try:
-                overwrites = dict(joined.overwrites)
-                owner_overwrite = overwrites.get(member, discord.PermissionOverwrite())
-                owner_overwrite.manage_channels = True
-                overwrites[member] = owner_overwrite
+                # Inherit access from the category. Do not copy trigger-channel
+                # overwrites: they may contain role targets the bot cannot manage.
+                owner_overwrite = discord.PermissionOverwrite(manage_channels=True)
                 room = await guild.create_voice_channel(
                     name=f"{TEMP_ROOM_PREFIX}{member.display_name}'s room"[:100],
                     category=category,
                     bitrate=joined.bitrate,
                     user_limit=0,
-                    overwrites=overwrites,
+                    overwrites={member: owner_overwrite},
                     reason=f"Temporary voice room untuk {member} ({member.id})",
                 )
             except discord.Forbidden:
-                logging.exception("[TEMP VOICE] Tidak memiliki izin membuat room.")
+                logging.error(
+                    "[TEMP VOICE] Discord menolak pembuatan room: bot=%s roles=%s "
+                    "category=%s manage_channels=%s manage_roles=%s trigger=%s "
+                    "move_members=%s member=%s",
+                    bot_member.id,
+                    [(role.name, role.id, role.position) for role in bot_member.roles],
+                    category.id,
+                    category_permissions.manage_channels,
+                    category_permissions.manage_roles,
+                    joined.id,
+                    channel_permissions.move_members,
+                    member.id,
+                    exc_info=True,
+                )
                 return
             except discord.HTTPException as error:
                 if error.status == 429:
