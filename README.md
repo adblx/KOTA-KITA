@@ -18,25 +18,15 @@ The runtime package intentionally excludes `.env`, `data/`, legacy state files, 
 
 The four Discord bots run under independent supervisors in one Python process. A bot-level failure restarts only that bot; a full process crash or event-loop stall can still affect all four.
 
-## Deploy Telegram Monitor separately
+## Telegram Monitor (same Wispbyte application)
 
-Upload the contents of `kota-kita-telegram-monitor.zip` to its own hosting service. Install its smaller dependency set:
+Telegram Monitor runs as an independently supervised asyncio task inside `main.py`; it does not replace or block the four Discord bot supervisors. Keep the Telegram settings in the same private `.env`. The main runtime requirements already include `aiohttp` and `python-dotenv`.
 
-```bash
-pip install -r requirements-telegram-monitor.txt
-```
-
-Start it with:
-
-```bash
-python telegram_monitor.py
-```
-
-Configure its private environment variables on that host. Telegram Monitor is a separate process and is not started by `main.py`.
+The monitor is optional at startup: if its required environment values are missing, it logs that it is disabled and the four Discord bots continue running. If its runtime fails after configuration succeeds, only the Telegram monitor task is retried. Do not set Wispbyte `PY_FILE` to `telegram_monitor.py`; keep the startup command `python main.py`.
 
 ## Telegram Monitor (standalone)
 
-Run this process separately from the four Discord bots:
+For local standalone development only, it can still be run directly:
 
 ```bash
 python telegram_monitor.py
