@@ -3,6 +3,11 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
+import os
+import shutil
+import sqlite3
+import tempfile
+import uuid
 from pathlib import Path
 
 import discord
@@ -293,7 +298,74 @@ async def guarded_supervisor(
             return
 
 
+def prepare_primary_database() -> None:
+    """Use an isolated DB2 only when DB1 fails integrity checks; never overwrite DB1."""
+    from ai_workers import config
+
+    primary = Path(config.DB_PATH)
+    if not primary.is_absolute():
+        primary = config.PROJECT_ROOT / primary
+    if not primary.exists():
+        return  # Fresh installation: Database creates DB1 normally.
+
+    try:
+        uri = primary.resolve().as_uri() + "?mode=ro"
+        with sqlite3.connect(uri, uri=True, timeout=5) as connection:
+            result = connection.execute("PRAGMA integrity_check").fetchone()
+        if result and result[0] == "ok":
+            return
+        reason = "SQLite integrity_check did not return ok"
+    except (sqlite3.DatabaseError, OSError) as exc:
+        reason = type(exc).__name__
+
+    logging.critical(
+        "DB1 tidak sehat (%s). Proses masuk fail-closed; memulihkan DB2 dari backup Drive.",
+        reason,
+    )
+    if not config.DRIVE_ENABLED or not config.BACKUP_ENCRYPTION_KEY:
+        raise RuntimeError(
+            "DB1 tidak sehat dan Google Drive/AES-GCM belum siap. "
+            "Bot tidak dijalankan agar database rusak tidak menerima transaksi."
+        )
+
+    emergency = Path(config.DB2_PATH)
+    if not emergency.is_absolute():
+        emergency = config.PROJECT_ROOT / emergency
+    if emergency.resolve() == primary.resolve():
+        raise RuntimeError("DB1 dan DB2 tidak boleh menunjuk file yang sama.")
+    if emergency.is_symlink():
+        raise RuntimeError("DB2 tidak boleh berupa symlink.")
+    emergency.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    from ai_workers.backup_job import restore_latest_drive_backup
+
+    restore_root = Path(tempfile.mkdtemp(prefix=".kota-db2-restore-", dir=emergency.parent))
+    extracted = restore_root / "verified"
+    staged_db = restore_root / "ai_workers.sqlite3"
+    try:
+        restore_latest_drive_backup(str(extracted))
+        source_db = extracted / "databases" / "ai_workers.sqlite3"
+        if source_db.is_symlink() or not source_db.is_file():
+            raise RuntimeError("Backup Drive tidak memuat DB1 yang valid.")
+        shutil.copyfile(source_db, staged_db)
+        with sqlite3.connect(staged_db.resolve().as_uri() + "?mode=ro", uri=True) as connection:
+            result = connection.execute("PRAGMA integrity_check").fetchone()
+        if not result or result[0] != "ok":
+            raise RuntimeError("DB2 gagal verifikasi integritas setelah restore.")
+        os.chmod(staged_db, 0o600)
+        os.replace(staged_db, emergency)
+        os.environ["AI_WORKER_DB_PATH"] = str(emergency)
+        config.DB_PATH = str(emergency)
+        logging.critical(
+            "DB2 emergency aktif dari backup Drive terverifikasi. DB1 asli tidak diubah: %s",
+            primary,
+        )
+    finally:
+        shutil.rmtree(restore_root, ignore_errors=True)
+
+
 async def main() -> None:
+    await asyncio.to_thread(prepare_primary_database)
     labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
     shutdown_event = asyncio.Event()
     tasks = [
