@@ -127,7 +127,9 @@ def test_temp_voice_creation_stops_before_discord_call_when_permissions_missing(
     })()
     guild = type("FakeGuild", (), {
         "id": 42,
-        "me": object(),
+        "me": SimpleNamespace(
+            guild_permissions=SimpleNamespace(manage_channels=False)
+        ),
         "create_voice_channel": AsyncMock(),
     })()
     member = type("FakeMember", (), {
