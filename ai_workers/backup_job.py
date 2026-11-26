@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from . import config
-from .drive_backup import upload_file
+from .drive_backup import download_file, list_backups, upload_file
 from .polisi_storage import _validate_pending, _validate_violations
 from .storage import (
     _STREAM_MAGIC, decrypt_file_streaming, encrypt_file_streaming,
@@ -151,10 +151,34 @@ def _create_backup() -> dict:
 
         uploaded = []
         if config.DRIVE_ENABLED:
-            response = upload_file(str(encrypted))
-            if not isinstance(response, dict) or not response.get("id"):
-                raise RuntimeError("Google Drive did not confirm the backup upload.")
+            response = upload_file(str(encrypted), category="DATABASE_UTAMA")
+            if not isinstance(response, dict) or not response.get("id") or not response.get("verified"):
+                raise RuntimeError("Google Drive did not verify the encrypted backup upload.")
             uploaded.append(response)
+            remote_manifest = {
+                "created_at": manifest["created_at"],
+                "backup_file": encrypted.name,
+                "drive_file_id": response["id"],
+                "sha256": response["sha256"],
+                "databases": manifest["databases"],
+                "state_files": manifest["state_files"],
+                "format_version": 1,
+            }
+            manifest_path = backup_dir / (encrypted.name + ".manifest.json")
+            try:
+                manifest_path.write_text(
+                    json.dumps(remote_manifest, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                os.chmod(manifest_path, 0o600)
+                manifest_upload = upload_file(
+                    str(manifest_path), category="MANIFEST_BACKUP"
+                )
+                if not manifest_upload.get("verified"):
+                    raise RuntimeError("Google Drive manifest upload was not verified.")
+                uploaded.append(manifest_upload)
+            finally:
+                manifest_path.unlink(missing_ok=True)
 
         result = {
             "ok": True,
@@ -331,3 +355,37 @@ def restore_backup(
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise
+
+
+def restore_latest_drive_backup(destination: str) -> dict:
+    """Restore newest valid encrypted Drive backup, falling back to older copies."""
+    if not config.DRIVE_ENABLED:
+        raise RuntimeError("Google Drive backup is disabled.")
+    candidates = list_backups("DATABASE_UTAMA")
+    failures = []
+    staging = Path(tempfile.mkdtemp(prefix="kota-drive-restore-", dir=config.PROJECT_ROOT))
+    try:
+        for item in candidates:
+            file_id = item.get("id")
+            name = item.get("name", "drive-backup.zip.enc")
+            if not file_id or not name.endswith(".zip.enc"):
+                continue
+            downloaded = staging / name
+            try:
+                download_file(file_id, str(downloaded))
+                result = restore_backup(
+                    str(downloaded), destination, config.BACKUP_ENCRYPTION_KEY
+                )
+                result["drive_file_id"] = file_id
+                result["source"] = "google_drive"
+                return result
+            except FileExistsError:
+                raise
+            except Exception as exc:
+                failures.append(f"{name}:{type(exc).__name__}")
+        raise RuntimeError(
+            "No valid Google Drive backup could be restored. "
+            + (", ".join(failures[:10]) or "No encrypted backup files found.")
+        )
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
