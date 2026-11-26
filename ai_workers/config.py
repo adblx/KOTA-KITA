@@ -118,6 +118,9 @@ class Settings:
 DB_PATH = os.getenv(
     "AI_WORKER_DB_PATH", "data/ai_workers.sqlite3"
 )
+DB2_PATH = os.getenv(
+    "AI_WORKER_DB2_PATH", "data/ai_workers_emergency.sqlite3"
+)
 CAMAT_EXP_DB_PATH = os.getenv(
     "CAMAT_EXP_DB_PATH", "data/camat_exp.sqlite3"
 )
