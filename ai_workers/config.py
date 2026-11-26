@@ -139,6 +139,9 @@ BACKUP_ENCRYPTION_KEY = os.getenv(
 
 DRIVE_ENABLED = env_bool("GOOGLE_DRIVE_ENABLED", False)
 DRIVE_FOLDER_ID = os.getenv("GOOGLE_DRIVE_FOLDER_ID", "").strip()
+GOOGLE_APPLICATION_CREDENTIALS = os.getenv(
+    "GOOGLE_APPLICATION_CREDENTIALS", "google-service-account.json"
+).strip()
 GOOGLE_OAUTH_CLIENT_ID = os.getenv(
     "GOOGLE_OAUTH_CLIENT_ID", ""
 ).strip()
