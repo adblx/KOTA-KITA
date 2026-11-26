@@ -32,6 +32,21 @@ async def run():
             clients["AI Marketing"].setup_hook(),
         )
 
+        # Exercise Camat's real retry helper with a transient voice timeout.
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        camat_channel = SimpleNamespace(
+            id=2004,
+            name="test-voice",
+            guild=SimpleNamespace(voice_client=None),
+            connect=AsyncMock(side_effect=[asyncio.TimeoutError(), object()]),
+        )
+        with patch("bot.camat.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            connected = await modules["Pak Camat"].connect_camat_voice(camat_channel)
+        assert connected is True
+        assert camat_channel.connect.await_count == 2
+        assert sleep.await_count == 1
+
         await clients["AI Manager"].remove_cog("AIWorkerCog")
         await clients["AI Marketing"].remove_cog("MarketingCog")
     finally:
