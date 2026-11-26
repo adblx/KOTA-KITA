@@ -120,54 +120,75 @@ bot.add_listener(
 bot.add_listener(on_member_join)
 
 
+async def connect_camat_voice(channel) -> bool:
+    voice = channel.guild.voice_client
+    if voice and voice.is_connected():
+        if voice.channel and voice.channel.id == channel.id:
+            logging.info("Pak Camat sudah terhubung ke voice channel %s.", channel.id)
+            return True
+        await voice.move_to(channel)
+        logging.info("Pak Camat berpindah ke voice channel %s.", channel.id)
+        return True
+
+    if voice:
+        await voice.disconnect(force=True)
+
+    for attempt in range(1, 4):
+        try:
+            await channel.connect(
+                self_deaf=True,
+                self_mute=True,
+                reconnect=True,
+            )
+            logging.info(
+                "Pak Camat berhasil masuk voice: %s (ID=%s).",
+                channel.name,
+                channel.id,
+            )
+            return True
+        except asyncio.CancelledError:
+            raise
+        except (discord.ClientException, discord.HTTPException, asyncio.TimeoutError):
+            logging.exception(
+                "Pak Camat gagal masuk voice channel %s (percobaan %s/3).",
+                channel.id,
+                attempt,
+            )
+            if attempt < 3:
+                await asyncio.sleep(5 * attempt)
+
+    return False
+
+
 @bot.event
 async def on_ready():
-    await cleanup_temp_voice_rooms(bot)
-    
-
     print(f"Pak Camat online sebagai {bot.user}")
+    await cleanup_temp_voice_rooms(bot)
+
     if getattr(bot, "role_creation_service", None):
         await bot.role_creation_service.recover_approved()
     start_voice_points_loop(bot, announce_level_up)
 
     channel = bot.get_channel(VOICE_CHANNEL_ID)
-
     if channel is None:
         try:
-            channel = await bot.fetch_channel(
-                VOICE_CHANNEL_ID
+            channel = await bot.fetch_channel(VOICE_CHANNEL_ID)
+        except discord.HTTPException:
+            logging.exception(
+                "Pak Camat gagal menemukan voice channel ID=%s.",
+                VOICE_CHANNEL_ID,
             )
-        except discord.HTTPException as e:
-            print(f"Gagal menemukan voice channel: {e}")
             return
 
     if not isinstance(channel, discord.VoiceChannel):
-        print("ID tersebut bukan voice channel.")
+        logging.error(
+            "CAMAT_VOICE_CHANNEL_ID=%s bukan voice channel.",
+            VOICE_CHANNEL_ID,
+        )
         return
 
-    voice = channel.guild.voice_client
+    await connect_camat_voice(channel)
 
-    try:
-        if voice and voice.is_connected():
-
-            if voice.channel.id != channel.id:
-                await voice.move_to(channel)
-
-        else:
-            await channel.connect(
-                self_deaf=True,
-                self_mute=True
-            )
-
-        print(
-            f"Pak Camat berhasil masuk voice: {channel.name}"
-        )
-
-    except (
-        discord.HTTPException,
-        asyncio.TimeoutError
-    ) as e:
-        print(f"Pak Camat gagal masuk voice: {e}")
 
 @bot.command(name="tescamat")
 @commands.has_permissions(administrator=True)
