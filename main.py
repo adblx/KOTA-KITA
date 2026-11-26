@@ -387,6 +387,36 @@ def prepare_primary_database() -> None:
         shutil.rmtree(restore_root, ignore_errors=True)
 
 
+async def supervise_telegram_monitor() -> None:
+    """Run Telegram Monitor independently; its failures never stop Discord bots."""
+    try:
+        from telegram_monitor import TelegramMonitor, load_settings
+
+        settings = load_settings()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logging.exception(
+            "Telegram Monitor tidak diaktifkan karena konfigurasi/import belum siap. "
+            "Empat bot Discord tetap berjalan."
+        )
+        return
+
+    while True:
+        try:
+            logging.info("Menjalankan Telegram Monitor...")
+            await TelegramMonitor(settings).run()
+            logging.warning("Telegram Monitor berhenti; akan dicoba kembali.")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.exception(
+                "Telegram Monitor gagal; empat bot Discord tetap berjalan. "
+                "Monitor akan dicoba kembali."
+            )
+        await asyncio.sleep(30)
+
+
 async def main() -> None:
     await asyncio.to_thread(prepare_primary_database)
     labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
@@ -399,15 +429,19 @@ async def main() -> None:
         for label in labels
     ]
     backup_task = asyncio.create_task(backup_loop(), name="daily-backup")
+    telegram_task = asyncio.create_task(
+        supervise_telegram_monitor(),
+        name="telegram-monitor",
+    )
 
     try:
         await asyncio.gather(*tasks)
     finally:
         shutdown_event.set()
-        for task in (*tasks, backup_task):
+        for task in (*tasks, backup_task, telegram_task):
             if not task.done():
                 task.cancel()
-        await asyncio.gather(*tasks, backup_task, return_exceptions=True)
+        await asyncio.gather(*tasks, backup_task, telegram_task, return_exceptions=True)
 
         clients = list(ACTIVE_CLIENTS.items())
         await asyncio.gather(
