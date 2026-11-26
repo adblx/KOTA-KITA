@@ -35,7 +35,12 @@ def _room_owner(channel: discord.VoiceChannel) -> int | None:
 
 
 def _is_temp_room(channel: discord.abc.GuildChannel) -> bool:
-    return isinstance(channel, discord.VoiceChannel) and _room_owner(channel) is not None
+    # The Join-to-Create trigger is a permanent channel, never a generated room.
+    return (
+        isinstance(channel, discord.VoiceChannel)
+        and channel.id != CREATE_CHANNEL_ID
+        and _room_owner(channel) is not None
+    )
 
 
 def _create_cooldown_remaining() -> int:
