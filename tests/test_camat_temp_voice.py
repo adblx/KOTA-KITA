@@ -134,6 +134,7 @@ def test_temp_voice_creates_room_and_moves_member_when_permissions_allow(monkeyp
     guild = SimpleNamespace(
         id=42,
         me=SimpleNamespace(guild_permissions=SimpleNamespace(manage_channels=True)),
+        get_channel=lambda channel_id: trigger if channel_id == 100 else None,
         create_voice_channel=AsyncMock(return_value=room),
     )
     member = FakeMember(123)
