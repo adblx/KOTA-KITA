@@ -338,6 +338,22 @@ def prepare_primary_database() -> None:
     emergency.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     from ai_workers.backup_job import restore_latest_drive_backup
+    from ai_workers.drive_backup import upload_file
+    from ai_workers.storage import encrypt_file_streaming
+
+    # Preserve an encrypted forensic copy of DB1 before emergency recovery.
+    pre_recovery = Path(tempfile.mkdtemp(prefix=".kota-db1-pre-recovery-", dir=emergency.parent))
+    try:
+        raw_copy = pre_recovery / ("pre-recovery-db1-" + uuid.uuid4().hex + ".sqlite3")
+        shutil.copyfile(primary, raw_copy)
+        encrypted_copy = Path(
+            encrypt_file_streaming(str(raw_copy), config.BACKUP_ENCRYPTION_KEY)
+        )
+        uploaded = upload_file(str(encrypted_copy), category="ARSIP")
+        if not uploaded.get("verified"):
+            raise RuntimeError("Pre-recovery DB1 archive was not verified on Drive.")
+    finally:
+        shutil.rmtree(pre_recovery, ignore_errors=True)
 
     restore_root = Path(tempfile.mkdtemp(prefix=".kota-db2-restore-", dir=emergency.parent))
     extracted = restore_root / "verified"
