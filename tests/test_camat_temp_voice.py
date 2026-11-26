@@ -1,0 +1,51 @@
+from types import SimpleNamespace
+
+import ai_workers.camat_temp_voice as temp_voice
+
+
+class FakeVoiceChannel:
+    def __init__(self, channel_id, category_id, overwrites=None, members=None):
+        self.id = channel_id
+        self.category_id = category_id
+        self.overwrites = overwrites or {}
+        self.members = members or []
+
+
+def owner_overwrite():
+    owner = SimpleNamespace(id=12345)
+    return owner, SimpleNamespace(manage_channels=True)
+
+
+def test_only_rooms_in_configured_trigger_category_are_temporary(monkeypatch):
+    monkeypatch.setattr(temp_voice.discord, "VoiceChannel", FakeVoiceChannel)
+    monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 100)
+    monkeypatch.setenv("CAMAT_VOICE_CHANNEL_ID", "200")
+    owner, overwrite = owner_overwrite()
+
+    generated = FakeVoiceChannel(300, 10, {owner: overwrite})
+    permanent_other_category = FakeVoiceChannel(400, 20, {owner: overwrite})
+    permanent_camat_voice = FakeVoiceChannel(200, 10, {owner: overwrite})
+    trigger = FakeVoiceChannel(100, 10, {owner: overwrite})
+
+    assert temp_voice._is_temp_room(generated, 10)
+    assert not temp_voice._is_temp_room(permanent_other_category, 10)
+    assert not temp_voice._is_temp_room(permanent_camat_voice, 10)
+    assert not temp_voice._is_temp_room(trigger, 10)
+
+
+def test_temp_room_detection_fails_closed_without_trigger_category(monkeypatch):
+    monkeypatch.setattr(temp_voice.discord, "VoiceChannel", FakeVoiceChannel)
+    monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 100)
+    owner, overwrite = owner_overwrite()
+    channel = FakeVoiceChannel(300, 10, {owner: overwrite})
+
+    assert not temp_voice._is_temp_room(channel, None)
+
+
+def test_temp_room_detection_disabled_without_trigger_channel(monkeypatch):
+    monkeypatch.setattr(temp_voice.discord, "VoiceChannel", FakeVoiceChannel)
+    monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 0)
+    owner, overwrite = owner_overwrite()
+    channel = FakeVoiceChannel(300, 10, {owner: overwrite})
+
+    assert not temp_voice._is_temp_room(channel, 10)
