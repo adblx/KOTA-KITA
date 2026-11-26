@@ -220,7 +220,9 @@ async def handle_temp_voice_command(message: discord.Message, command: str, part
 
     voice_state = message.author.voice
     room = voice_state.channel if voice_state else None
-    if not isinstance(room, discord.VoiceChannel) or not _is_temp_room(room):
+    if not isinstance(room, discord.VoiceChannel) or not _is_temp_room(
+        room, _trigger_category_id(message.guild)
+    ):
         await message.reply("Kamu harus berada di room voice sementara untuk memakai perintah ini.")
         return True
 
