@@ -84,3 +84,61 @@ def test_room_commands_reject_permanent_voice_channel_without_error(monkeypatch)
 
     assert handled is True
     message.reply.assert_awaited_once()
+
+def test_cleanup_deletes_only_marked_empty_rooms_in_trigger_category(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(temp_voice.discord, "VoiceChannel", FakeVoiceChannel)
+    monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 100)
+    monkeypatch.setenv("CAMAT_VOICE_CHANNEL_ID", "200")
+    owner, overwrite = owner_overwrite()
+    trigger = FakeVoiceChannel(100, 10)
+    generated = FakeVoiceChannel(300, 10, {owner: overwrite}, name="🔊・Generated")
+    permanent_same_category = FakeVoiceChannel(400, 10, {owner: overwrite})
+    permanent_camat_voice = FakeVoiceChannel(200, 10, {owner: overwrite}, name="🔊・Office")
+    for channel in (generated, permanent_same_category, permanent_camat_voice):
+        channel.delete = AsyncMock()
+
+    guild = type("FakeGuild", (), {
+        "id": 1,
+        "voice_channels": [trigger, generated, permanent_same_category, permanent_camat_voice],
+        "get_channel": lambda self, channel_id: trigger if channel_id == 100 else None,
+    })()
+    bot = type("FakeBot", (), {"guilds": [guild]})()
+
+    asyncio.run(temp_voice.cleanup_temp_voice_rooms(bot))
+
+    generated.delete.assert_awaited_once()
+    permanent_same_category.delete.assert_not_awaited()
+    permanent_camat_voice.delete.assert_not_awaited()
+
+
+def test_temp_voice_creation_stops_before_discord_call_when_permissions_missing(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 100)
+    trigger = type("FakeTrigger", (), {
+        "id": 100,
+        "category": object(),
+        "bitrate": 64000,
+        "permissions_for": lambda self, member: SimpleNamespace(
+            manage_channels=False, move_members=True
+        ),
+    })()
+    guild = type("FakeGuild", (), {
+        "id": 42,
+        "me": object(),
+        "create_voice_channel": AsyncMock(),
+    })()
+    member = type("FakeMember", (), {
+        "bot": False,
+        "guild": guild,
+        "id": 123,
+        "display_name": "Tester",
+    })()
+    before = SimpleNamespace(channel=None)
+    after = SimpleNamespace(channel=trigger)
+
+    asyncio.run(temp_voice.on_temp_voice_state_update(member, before, after))
+
+    guild.create_voice_channel.assert_not_awaited()
