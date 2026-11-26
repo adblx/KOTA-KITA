@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import tempfile
 import uuid
+import zipfile
 from pathlib import Path
 
 import discord
@@ -344,8 +345,11 @@ def prepare_primary_database() -> None:
     # Preserve an encrypted forensic copy of DB1 before emergency recovery.
     pre_recovery = Path(tempfile.mkdtemp(prefix=".kota-db1-pre-recovery-", dir=emergency.parent))
     try:
-        raw_copy = pre_recovery / ("pre-recovery-db1-" + uuid.uuid4().hex + ".sqlite3")
-        shutil.copyfile(primary, raw_copy)
+        raw_copy = pre_recovery / ("pre-recovery-db1-" + uuid.uuid4().hex + ".zip")
+        with zipfile.ZipFile(raw_copy, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+            for source in (primary, Path(str(primary) + "-wal"), Path(str(primary) + "-shm")):
+                if source.is_file() and not source.is_symlink():
+                    bundle.write(source, source.name)
         encrypted_copy = Path(
             encrypt_file_streaming(str(raw_copy), config.BACKUP_ENCRYPTION_KEY)
         )
