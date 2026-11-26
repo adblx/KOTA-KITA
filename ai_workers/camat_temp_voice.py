@@ -24,13 +24,14 @@ def _guild_lock(guild_id: int) -> asyncio.Lock:
 
 
 def _room_owner(channel: discord.VoiceChannel) -> int | None:
-    topic = channel.topic or ""
-    if not topic.startswith(ROOM_PREFIX):
-        return None
-    try:
-        return int(topic[len(ROOM_PREFIX):].split(":", 1)[0])
-    except (TypeError, ValueError):
-        return None
+    # VoiceChannel in discord.py has no .topic attribute. Identify the owner
+    # through a dedicated channel overwrite instead.
+    for target, overwrite in channel.overwrites.items():
+        if isinstance(target, discord.Role):
+            continue
+        if overwrite.manage_channels is True:
+            return target.id
+    return None
 
 
 def _is_temp_room(channel: discord.abc.GuildChannel) -> bool:
@@ -84,13 +85,16 @@ async def on_temp_voice_state_update(
                 return
 
             try:
+                overwrites = dict(joined.overwrites)
+                owner_overwrite = overwrites.get(member, discord.PermissionOverwrite())
+                owner_overwrite.manage_channels = True
+                overwrites[member] = owner_overwrite
                 room = await guild.create_voice_channel(
                     name=f"🔊・{member.display_name}'s room"[:100],
                     category=category,
                     bitrate=joined.bitrate,
                     user_limit=0,
-                    overwrites=joined.overwrites,
-                    topic=f"{ROOM_PREFIX}{member.id}",
+                    overwrites=overwrites,
                     reason=f"Temporary voice room untuk {member} ({member.id})",
                 )
             except discord.Forbidden:
