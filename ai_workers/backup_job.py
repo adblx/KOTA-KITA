@@ -151,15 +151,45 @@ def _create_backup() -> dict:
 
         uploaded = []
         if config.DRIVE_ENABLED:
-            response = upload_file(str(encrypted), category="DATABASE_UTAMA")
+            active_db = _project_path(config.DB_PATH).resolve()
+            emergency_db = _project_path(config.DB2_PATH).resolve()
+            backup_category = (
+                "DATABASE_ALTERNATIF" if active_db == emergency_db
+                else "DATABASE_UTAMA"
+            )
+            response = upload_file(str(encrypted), category=backup_category)
             if not isinstance(response, dict) or not response.get("id") or not response.get("verified"):
                 raise RuntimeError("Google Drive did not verify the encrypted backup upload.")
             uploaded.append(response)
+
+            # env.example is the sanitized operational configuration template;
+            # never read or upload the live .env file.
+            config_template = config.PROJECT_ROOT / "env.example"
+            if config_template.is_file() and not config_template.is_symlink():
+                config_copy = backup_dir / ("kota-kita-config-" + stamp + ".env.example")
+                try:
+                    shutil.copyfile(config_template, config_copy)
+                    encrypted_config = Path(
+                        encrypt_file_streaming(
+                            str(config_copy), config.BACKUP_ENCRYPTION_KEY
+                        )
+                    )
+                    config_upload = upload_file(
+                        str(encrypted_config), category="KONFIGURASI"
+                    )
+                    if not config_upload.get("verified"):
+                        raise RuntimeError("Sanitized configuration upload was not verified.")
+                    uploaded.append(config_upload)
+                finally:
+                    config_copy.unlink(missing_ok=True)
+                    (backup_dir / (config_copy.name + ".enc")).unlink(missing_ok=True)
+
             remote_manifest = {
                 "created_at": manifest["created_at"],
                 "backup_file": encrypted.name,
                 "drive_file_id": response["id"],
                 "sha256": response["sha256"],
+                "backup_category": backup_category,
                 "databases": manifest["databases"],
                 "state_files": manifest["state_files"],
                 "format_version": 1,
@@ -361,7 +391,14 @@ def restore_latest_drive_backup(destination: str) -> dict:
     """Restore newest valid encrypted Drive backup, falling back to older copies."""
     if not config.DRIVE_ENABLED:
         raise RuntimeError("Google Drive backup is disabled.")
-    candidates = list_backups("DATABASE_UTAMA")
+    candidates = (
+        list_backups("DATABASE_UTAMA")
+        + list_backups("DATABASE_ALTERNATIF")
+    )
+    candidates.sort(
+        key=lambda item: item.get("createdTime", ""),
+        reverse=True,
+    )
     failures = []
     staging = Path(tempfile.mkdtemp(prefix="kota-drive-restore-", dir=config.PROJECT_ROOT))
     try:
