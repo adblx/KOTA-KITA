@@ -402,12 +402,13 @@ def restore_latest_drive_backup(destination: str) -> dict:
     failures = []
     staging = Path(tempfile.mkdtemp(prefix="kota-drive-restore-", dir=config.PROJECT_ROOT))
     try:
-        for item in candidates:
+        for index, item in enumerate(candidates):
             file_id = item.get("id")
-            name = item.get("name", "drive-backup.zip.enc")
-            if not file_id or not name.endswith(".zip.enc"):
+            name = item.get("name", "")
+            if not file_id or not isinstance(name, str) or not name.endswith(".zip.enc"):
                 continue
-            downloaded = staging / name
+            # Drive filenames are untrusted input; never use them as local paths.
+            downloaded = staging / f"candidate-{index}.zip.enc"
             try:
                 download_file(file_id, str(downloaded))
                 result = restore_backup(
@@ -419,7 +420,7 @@ def restore_latest_drive_backup(destination: str) -> dict:
             except FileExistsError:
                 raise
             except Exception as exc:
-                failures.append(f"{name}:{type(exc).__name__}")
+                failures.append(f"{name[:100]}:{type(exc).__name__}")
         raise RuntimeError(
             "No valid Google Drive backup could be restored. "
             + (", ".join(failures[:10]) or "No encrypted backup files found.")
