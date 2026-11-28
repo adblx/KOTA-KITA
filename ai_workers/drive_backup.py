@@ -1,4 +1,4 @@
-"""Google Drive backups using a service account and verified REST uploads."""
+"""Google Drive backups using user OAuth or a Shared Drive service account."""
 from __future__ import annotations
 
 import hashlib
