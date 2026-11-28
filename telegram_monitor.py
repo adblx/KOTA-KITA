@@ -5,12 +5,14 @@ import asyncio
 import logging
 import os
 import sqlite3
+import ssl
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
 import aiohttp
+import certifi
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent
@@ -416,7 +418,9 @@ class TelegramMonitor:
 
     async def run(self):
         timeout = aiohttp.ClientTimeout(total=40)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        ssl_context = ssl.create_default_context(cafile=certifi.where())
+        connector = aiohttp.TCPConnector(ssl=ssl_context)
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
             self.session = session
             try:
                 await self.send_alert("🟢 KOTA KITA Monitor aktif.")
