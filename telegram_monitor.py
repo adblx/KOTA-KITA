@@ -37,14 +37,6 @@ CHECK_ENV = {
     "AI Manager": "HEALTHCHECKS_PING_MANAGER_URL",
     "AI Marketing": "HEALTHCHECKS_PING_MARKETING_URL",
 }
-CHECK_NAME_ENV = {
-    "Pak Polisi": "HEALTHCHECKS_CHECK_NAME_POLISI",
-    "Pak Camat": "HEALTHCHECKS_CHECK_NAME_CAMAT",
-    "AI Manager": "HEALTHCHECKS_CHECK_NAME_MANAGER",
-    "AI Marketing": "HEALTHCHECKS_CHECK_NAME_MARKETING",
-}
-
-
 def required_int(value: str, name: str) -> int:
     try:
         return int(value)
@@ -80,12 +72,7 @@ def load_settings() -> dict:
     if len(set(check_ids.values())) != len(check_ids):
         raise RuntimeError("Setiap bot wajib memakai Ping URL Healthchecks yang berbeda.")
 
-    checks = {
-        label: os.getenv(CHECK_NAME_ENV[label], label).strip()
-        for label in CHECK_ENV
-    }
-    if any(not name for name in checks.values()) or len({name.casefold() for name in checks.values()}) != len(checks):
-        raise RuntimeError("Nama empat Healthchecks check wajib unik dan tidak boleh kosong.")
+    checks = {label: label for label in CHECK_ENV}
 
     return {
         "bot_token": BOT_TOKEN,
