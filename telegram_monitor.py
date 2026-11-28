@@ -73,8 +73,12 @@ def load_settings() -> dict:
     if missing:
         raise RuntimeError("Konfigurasi Telegram Monitor belum lengkap: " + ", ".join(missing))
 
-    for env_name in CHECK_ENV.values():
-        check_id_from_ping_url(os.environ[env_name], env_name)
+    check_ids = {
+        label: check_id_from_ping_url(os.environ[env_name], env_name)
+        for label, env_name in CHECK_ENV.items()
+    }
+    if len(set(check_ids.values())) != len(check_ids):
+        raise RuntimeError("Setiap bot wajib memakai Ping URL Healthchecks yang berbeda.")
 
     checks = {
         label: os.getenv(CHECK_NAME_ENV[label], label).strip()
@@ -89,6 +93,7 @@ def load_settings() -> dict:
         "chat_id": required_int(CHAT_ID_RAW, "TELEGRAM_MONITOR_CHAT_ID"),
         "api_key": HEALTHCHECKS_API_KEY,
         "checks": checks,
+        "check_ids": check_ids,
         "poll_seconds": POLL_SECONDS,
         "db_path": DB_PATH,
     }
@@ -248,25 +253,22 @@ class TelegramMonitor:
         })
 
     async def fetch_checks(self) -> dict[str, dict]:
-        body = await self.api_json(
-            "https://healthchecks.io/api/v3/checks/",
-            headers={"X-Api-Key": self.settings["api_key"]},
-        )
-        if not isinstance(body, dict) or not isinstance(body.get("checks"), list):
-            raise RuntimeError("Healthchecks API returned an invalid response")
-
-        by_name: dict[str, list[dict]] = {}
-        for item in body["checks"]:
-            if isinstance(item, dict) and isinstance(item.get("name"), str):
-                key = item["name"].strip().casefold()
-                by_name.setdefault(key, []).append(item)
-
+        headers = {"X-Api-Key": self.settings["api_key"]}
         matched = {}
-        for label, check_name in self.settings["checks"].items():
-            candidates = by_name.get(check_name.casefold(), [])
-            # A read-only API key omits UUIDs, so only accept an unambiguous name.
-            if len(candidates) == 1:
-                matched[label] = candidates[0]
+        for label, check_id in self.settings["check_ids"].items():
+            try:
+                item = await self.api_json(
+                    f"https://healthchecks.io/api/v3/checks/{check_id}",
+                    headers=headers,
+                )
+            except RuntimeError as exc:
+                if str(exc) == "HTTP 404":
+                    logging.warning("Healthchecks check tidak ditemukan untuk %s.", label)
+                    continue
+                raise
+            if not isinstance(item, dict) or not isinstance(item.get("status"), str):
+                raise RuntimeError(f"Healthchecks API returned an invalid check for {label}")
+            matched[label] = item
         return matched
 
     async def monitor_once(self):
