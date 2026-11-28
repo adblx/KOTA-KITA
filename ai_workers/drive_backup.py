@@ -28,6 +28,39 @@ FOLDERS = (
 
 
 def _access_token() -> str:
+    # User OAuth is required for personal My Drive storage. Service accounts
+    # remain supported for Shared Drives.
+    oauth = (
+        config.GOOGLE_OAUTH_CLIENT_ID,
+        config.GOOGLE_OAUTH_CLIENT_SECRET,
+        config.GOOGLE_OAUTH_REFRESH_TOKEN,
+    )
+    if any(oauth):
+        if not all(oauth):
+            raise RuntimeError(
+                "Google Drive OAuth belum lengkap. Isi GOOGLE_OAUTH_CLIENT_ID, "
+                "GOOGLE_OAUTH_CLIENT_SECRET, dan GOOGLE_OAUTH_REFRESH_TOKEN."
+            )
+        response = requests.post(
+            TOKEN_URL,
+            data={
+                "client_id": oauth[0],
+                "client_secret": oauth[1],
+                "refresh_token": oauth[2],
+                "grant_type": "refresh_token",
+            },
+            timeout=20,
+        )
+        if not response.ok:
+            raise RuntimeError(
+                f"Google OAuth refresh gagal: HTTP {response.status_code} - "
+                f"{response.text[:1000]}"
+            )
+        token = response.json().get("access_token")
+        if not token:
+            raise RuntimeError("Google OAuth response did not contain access_token.")
+        return token
+
     credentials_path = Path(config.GOOGLE_APPLICATION_CREDENTIALS)
     if not credentials_path.is_absolute():
         credentials_path = config.PROJECT_ROOT / credentials_path
@@ -89,16 +122,16 @@ def ensure_backup_folders(token: str | None = None) -> dict[str, str]:
     except requests.HTTPError as exc:
         detail = parent_response.text[:500]
         raise RuntimeError(
-            "Google Drive parent folder is missing or inaccessible to the service account. "
-            f"Check GOOGLE_DRIVE_FOLDER_ID and share the folder with the service-account "
-            f"client_email as Editor. Google response: {detail}"
+            "Google Drive parent folder is missing or inaccessible to the authenticated account. "
+            f"Check GOOGLE_DRIVE_FOLDER_ID and confirm this Google account has Editor access. "
+            f"Google response: {detail}"
         ) from exc
     parent_info = parent_response.json()
     if parent_info.get("mimeType") != "application/vnd.google-apps.folder":
         raise RuntimeError("GOOGLE_DRIVE_FOLDER_ID must point to a Google Drive folder.")
     if parent_info.get("capabilities", {}).get("canAddChildren") is False:
         raise RuntimeError(
-            "The service account can access the Google Drive parent folder but cannot "
+            "The authenticated Google account can access the parent folder but cannot "
             "create child folders. Grant it Editor access."
         )
 
