@@ -61,7 +61,7 @@ Set `AI_BACKUP_ENCRYPTION_KEY` in the private runtime environment. Generate a Fe
 
 Drive upload is optional and disabled by default. For a personal Gmail **My Drive**, use user OAuth so uploaded files are owned by your Google account and count against its storage quota. Do not use a Service Account for personal My Drive uploads; Google Service Accounts do not have personal Drive storage quota.
 
-1. In Google Cloud Console, select the project with the Google Drive API enabled. Configure the OAuth consent screen for the app and add your Gmail account as a test user if the app is in Testing.
+1. In Google Cloud Console, select the project with the Google Drive API enabled. Configure the OAuth consent screen for the app and add your Gmail account as a test user if the app is in Testing. For unattended backups, set the app publishing status to **In production** after setup; OAuth apps left in Testing issue refresh tokens that expire after 7 days.
 2. Create an OAuth Client ID with application type **Desktop app**. Keep the downloaded client secret private.
 3. Generate a refresh token for the scope `https://www.googleapis.com/auth/drive` using that OAuth client. Use Google's OAuth authorization-code flow with offline access and consent so a refresh token is issued. Keep the refresh token private; never paste it into chat or commit it.
 4. Set these values in the private runtime `.env`:
