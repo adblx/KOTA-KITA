@@ -284,7 +284,14 @@ async def on_message(message):
 
     bot.last_messages[key] = (content, now)
 
+    is_server_owner = message.author.id == message.guild.owner_id
+
     for keyword, points in KEYWORDS.items():
+        # Grup link pada POLISI_KEYWORDS_B64 memakai pola domain ber-escape (\.).
+        # Owner melewati grup link saja; spam dan keyword moderasi lain tetap aktif.
+        if is_server_owner and r"\." in keyword:
+            continue
+
         for word in keyword.lower().split("|"):
             word = word.strip()
             if word and word in content:
