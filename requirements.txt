@@ -8,3 +8,4 @@ davey
 Pillow>=10.0
 Flask>=3.0,<4.0
 tzdata
+certifi>=2024.2.2
