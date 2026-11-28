@@ -181,10 +181,7 @@ def upload_file(path: str, folder_id: str | None = None, category: str = "DATABA
         raise RuntimeError("Google Drive did not return an uploaded file ID.")
     remote = requests.get(
         f"{API_URL}/files/{uploaded['id']}",
-        headers=_headers(token),
-        params={"alt": "media", "supportsAllDrives": "true"},
-        stream=True,
-        timeout=(15, 180),
+        headers=_headers(token), params={"alt": "media"}, stream=True, timeout=(15, 180),
     )
     remote.raise_for_status()
     remote_digest = hashlib.sha256()
@@ -210,8 +207,7 @@ def list_backups(category: str = "DATABASE_UTAMA") -> list[dict]:
     response = requests.get(
         f"{API_URL}/files", headers=_headers(token),
         params={"q": f"'{folder}' in parents and trashed=false", "orderBy": "createdTime desc",
-                "pageSize": 100, "fields": "files(id,name,size,createdTime,description,mimeType)",
-                "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"},
+                "pageSize": 100, "fields": "files(id,name,size,createdTime,description,mimeType)"},
         timeout=20,
     )
     response.raise_for_status()
@@ -229,9 +225,7 @@ def download_file(file_id: str, destination: str) -> str:
     token = _access_token()
     response = requests.get(
         f"{API_URL}/files/{file_id}", headers=_headers(token),
-        params={"alt": "media", "supportsAllDrives": "true"},
-        stream=True,
-        timeout=(15, 180),
+        params={"alt": "media"}, stream=True, timeout=(15, 180),
     )
     response.raise_for_status()
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
