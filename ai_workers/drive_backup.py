@@ -172,10 +172,18 @@ def upload_file(path: str, folder_id: str | None = None, category: str = "DATABA
         UPLOAD_URL,
         headers={**_headers(token), "Content-Type": f"multipart/related; boundary={boundary}", "Content-Length": str(length)},
         data=body(),
-        params={"uploadType": "multipart", "fields": "id,name,mimeType,size,createdTime,description,parents"},
+        params={
+            "uploadType": "multipart",
+            "supportsAllDrives": "true",
+            "fields": "id,name,mimeType,size,createdTime,description,parents",
+        },
         timeout=(15, 180),
     )
-    response.raise_for_status()
+    if not response.ok:
+        raise RuntimeError(
+            f"Google Drive upload gagal: HTTP {response.status_code} - "
+            f"{response.text[:1500]}"
+        )
     uploaded = response.json()
     if not uploaded.get("id"):
         raise RuntimeError("Google Drive did not return an uploaded file ID.")
