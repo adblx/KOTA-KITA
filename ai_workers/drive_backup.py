@@ -153,32 +153,47 @@ def upload_file(path: str, folder_id: str | None = None, category: str = "DATABA
         raise ValueError(f"Unknown Google Drive backup category: {category}")
     digest = _sha256(file_path)
     metadata = {"name": file_path.name, "parents": [folder], "description": f"sha256:{digest}"}
-    boundary = "kota_kita_drive_upload_boundary"
     mime = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
-    prefix = (
-        f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
-        + json.dumps(metadata).encode().decode()
-        + f"\r\n--{boundary}\r\nContent-Type: {mime}\r\n\r\n"
-    ).encode()
-    suffix = f"\r\n--{boundary}--".encode()
-    length = len(prefix) + file_path.stat().st_size + len(suffix)
-    def body():
-        yield prefix
-        with file_path.open("rb") as source:
-            while chunk := source.read(1024 * 1024):
-                yield chunk
-        yield suffix
-    response = requests.post(
+    size = file_path.stat().st_size
+
+    # Resumable upload supports large backup archives; multipart is limited
+    # to small uploads by the Drive API.
+    initiated = requests.post(
         UPLOAD_URL,
-        headers={**_headers(token), "Content-Type": f"multipart/related; boundary={boundary}", "Content-Length": str(length)},
-        data=body(),
+        headers={
+            **_headers(token),
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Type": mime,
+            "X-Upload-Content-Length": str(size),
+        },
+        json=metadata,
         params={
-            "uploadType": "multipart",
+            "uploadType": "resumable",
             "supportsAllDrives": "true",
             "fields": "id,name,mimeType,size,createdTime,description,parents",
         },
-        timeout=(15, 180),
+        timeout=(15, 30),
     )
+    if not initiated.ok:
+        raise RuntimeError(
+            f"Google Drive upload session gagal: HTTP {initiated.status_code} - "
+            f"{initiated.text[:1500]}"
+        )
+    session_url = initiated.headers.get("Location")
+    if not session_url:
+        raise RuntimeError("Google Drive tidak mengembalikan URL resumable upload.")
+
+    with file_path.open("rb") as source:
+        response = requests.put(
+            session_url,
+            headers={
+                **_headers(token),
+                "Content-Type": mime,
+                "Content-Length": str(size),
+            },
+            data=source,
+            timeout=(15, 300),
+        )
     if not response.ok:
         raise RuntimeError(
             f"Google Drive upload gagal: HTTP {response.status_code} - "
