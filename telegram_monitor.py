@@ -6,6 +6,7 @@ import logging
 import os
 import sqlite3
 import ssl
+import json
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -52,6 +53,7 @@ def check_id_from_ping_url(value: str, name: str) -> str:
     return check_id
 
 
+
 def load_settings() -> dict:
     missing = [
         name for name, value in (
@@ -61,20 +63,28 @@ def load_settings() -> dict:
             ("HEALTHCHECKS_API_KEY", HEALTHCHECKS_API_KEY),
         ) if not value
     ]
-    missing.extend(name for name in CHECK_ENV.values() if not os.getenv(name, "").strip())
+    missing.extend(
+        name for name in CHECK_ENV.values()
+        if not os.getenv(name, "").strip()
+    )
     if missing:
-        raise RuntimeError("Konfigurasi Telegram Monitor belum lengkap: " + ", ".join(missing))
+        raise RuntimeError(
+            "Konfigurasi Telegram Monitor belum lengkap: "
+            + ", ".join(missing)
+        )
 
     check_ids = {
         label: check_id_from_ping_url(os.environ[env_name], env_name)
         for label, env_name in CHECK_ENV.items()
     }
     if len(set(check_ids.values())) != len(check_ids):
-        raise RuntimeError("Setiap bot wajib memakai Ping URL Healthchecks yang berbeda.")
+        raise RuntimeError(
+            "Setiap bot wajib memakai Ping URL Healthchecks yang berbeda."
+        )
 
     checks = {label: label for label in CHECK_ENV}
 
-    return {
+    settings = {
         "bot_token": BOT_TOKEN,
         "owner_id": required_int(OWNER_ID_RAW, "TELEGRAM_OWNER_ID"),
         "chat_id": required_int(CHAT_ID_RAW, "TELEGRAM_MONITOR_CHAT_ID"),
@@ -85,6 +95,13 @@ def load_settings() -> dict:
         "db_path": DB_PATH,
     }
 
+    logging.info(
+        "Telegram config: owner_id=%s, chat_id=%s",
+        settings["owner_id"],
+        settings["chat_id"],
+    )
+
+    return settings
 
 @contextmanager
 def db_connection(path: Path):
@@ -210,8 +227,16 @@ class TelegramMonitor:
         self.session: aiohttp.ClientSession | None = None
         self.offset: int | None = self.store.get_offset()
 
-    async def api_json(self, url: str, *, headers: dict | None = None, payload: dict | None = None):
+    
+    async def api_json(
+        self,
+        url: str,
+        *,
+        headers: dict | None = None,
+        payload: dict | None = None,
+    ):
         timeout = aiohttp.ClientTimeout(total=40)
+
         async with self.session.request(
             "POST" if payload is not None else "GET",
             url,
@@ -219,10 +244,29 @@ class TelegramMonitor:
             json=payload,
             timeout=timeout,
         ) as response:
-            body = await response.json(content_type=None)
+            raw = await response.text()
+
+            try:
+                body = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(
+                    f"HTTP {response.status}: respons API bukan JSON: {raw[:300]}"
+                ) from exc
+
             if response.status >= 400:
-                raise RuntimeError(f"HTTP {response.status}")
+                description = (
+                    body.get("description")
+                    or body.get("message")
+                    or raw[:300]
+                    if isinstance(body, dict)
+                    else raw[:300]
+                )
+                raise RuntimeError(
+                    f"HTTP {response.status}: {description}"
+                )
+
             return body
+
 
     async def telegram(self, method: str, payload: dict):
         url = f"https://api.telegram.org/bot{self.settings['bot_token']}/{method}"
@@ -249,7 +293,7 @@ class TelegramMonitor:
                     headers=headers,
                 )
             except RuntimeError as exc:
-                if str(exc) == "HTTP 404":
+                if str(exc).startswith("HTTP 404"):
                     logging.warning("Healthchecks check tidak ditemukan untuk %s.", label)
                     continue
                 raise
@@ -295,15 +339,18 @@ class TelegramMonitor:
                     )
             # Save only after the alert succeeds, so transient Telegram failures retry.
             await asyncio.to_thread(self.store.update_status, name, status, last_ping)
-
+    
     async def monitor_loop(self):
         while True:
             try:
                 await self.monitor_once()
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
-                logging.error("Pemeriksaan Healthchecks gagal: %s", type(exc).__name__)
+            except Exception:
+                logging.exception(
+                    "Telegram Monitor gagal memeriksa Healthchecks."
+                )
+
             await asyncio.sleep(self.settings["poll_seconds"])
 
     async def handle_update(self, update: dict):
@@ -391,32 +438,59 @@ class TelegramMonitor:
             await asyncio.to_thread(self.store.set_offset, next_offset)
             self.offset = next_offset
 
+
     async def telegram_loop(self):
         while True:
             try:
-                params = {"timeout": 30, "allowed_updates": ["message"]}
+                params = {
+                    "timeout": 30,
+                    "allowed_updates": ["message"],
+                }
+
                 if self.offset is not None:
                     params["offset"] = self.offset
+
                 updates = await self.telegram("getUpdates", params)
                 await self.process_updates(updates)
+
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
-                logging.error("Telegram polling gagal: %s", type(exc).__name__)
+            except Exception:
+                logging.exception(
+                    "Telegram polling gagal. Mencoba kembali dalam 5 detik."
+                )
                 await asyncio.sleep(5)
 
+    
     async def run(self):
         timeout = aiohttp.ClientTimeout(total=40)
         ssl_context = ssl.create_default_context(cafile=certifi.where())
         connector = aiohttp.TCPConnector(ssl=ssl_context)
-        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
-            self.session = session
-            try:
-                await self.send_alert("🟢 KOTA KITA Monitor aktif.")
-            except Exception as exc:
-                logging.warning("Notifikasi startup Telegram gagal: %s", exc)
-            await asyncio.gather(self.monitor_loop(), self.telegram_loop())
 
+        async with aiohttp.ClientSession(
+            timeout=timeout,
+            connector=connector,
+        ) as session:
+            self.session = session
+
+            logging.info("Telegram Monitor: koneksi HTTP siap.")
+
+            try:
+                await self.send_alert(
+                    "🟢 KOTA KITA Monitor aktif."
+                )
+                logging.info(
+                    "Telegram Monitor: notifikasi startup berhasil dikirim."
+                )
+            except Exception:
+                logging.exception(
+                    "Telegram Monitor: gagal mengirim notifikasi startup."
+                )
+
+            await asyncio.gather(
+                self.monitor_loop(),
+                self.telegram_loop(),
+            )
 
 async def main():
     logging.basicConfig(
