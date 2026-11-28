@@ -388,32 +388,32 @@ def prepare_primary_database() -> None:
 
 
 async def supervise_telegram_monitor() -> None:
-    """Run Telegram Monitor independently; its failures never stop Discord bots."""
-    try:
-        from telegram_monitor import TelegramMonitor, load_settings
-
-        settings = load_settings()
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        logging.exception(
-            "Telegram Monitor tidak diaktifkan karena konfigurasi/import belum siap. "
-            "Empat bot Discord tetap berjalan."
-        )
-        return
-
+    """Run Telegram Monitor independently; retry configuration and runtime failures."""
     while True:
         try:
-            logging.info("Menjalankan Telegram Monitor...")
+            from telegram_monitor import TelegramMonitor, load_settings
+
+            settings = load_settings()
+            logging.info(
+                "Konfigurasi Telegram Monitor berhasil dimuat. "
+                "Memulai monitor..."
+            )
+
             await TelegramMonitor(settings).run()
-            logging.warning("Telegram Monitor berhenti; akan dicoba kembali.")
+
+            logging.warning(
+                "Telegram Monitor berhenti tanpa error; mencoba kembali dalam 30 detik."
+            )
+
         except asyncio.CancelledError:
             raise
+
         except Exception:
             logging.exception(
-                "Telegram Monitor gagal; empat bot Discord tetap berjalan. "
-                "Monitor akan dicoba kembali."
+                "Telegram Monitor gagal. Empat bot Discord tetap berjalan; "
+                "monitor akan dicoba kembali dalam 30 detik."
             )
+
         await asyncio.sleep(30)
 
 
