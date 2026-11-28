@@ -29,6 +29,8 @@ BACKUP_INITIAL_DELAY_SECONDS = 300
 BACKUP_INTERVAL_SECONDS = 24 * 60 * 60
 BACKUP_RETRY_SECONDS = 60 * 60
 
+TEST_MODE = os.getenv("TEST_MODE", "false").strip().lower() in {"1", "true", "yes", "on"}
+
 def retry_delay(attempt: int) -> int:
     """Exponential retry delay capped at five minutes."""
     return min(5 * (2 ** min(max(0, attempt), 6)), 300)
@@ -421,27 +423,36 @@ async def main() -> None:
     await asyncio.to_thread(prepare_primary_database)
     labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
     shutdown_event = asyncio.Event()
-    tasks = [
-        asyncio.create_task(
-            guarded_supervisor(label, shutdown_event),
-            name=f"supervisor:{label}",
+    tasks = []
+    if TEST_MODE:
+        logging.warning(
+            "TEST_MODE aktif: empat bot Discord tidak akan login. "
+            "Backup dan Telegram Monitor tetap berjalan."
         )
-        for label in labels
-    ]
+    else:
+        tasks = [
+            asyncio.create_task(
+                guarded_supervisor(label, shutdown_event),
+                name=f"supervisor:{label}",
+            )
+            for label in labels
+        ]
+
     backup_task = asyncio.create_task(backup_loop(), name="daily-backup")
     telegram_task = asyncio.create_task(
         supervise_telegram_monitor(),
         name="telegram-monitor",
     )
+    background_tasks = (backup_task, telegram_task)
 
     try:
-        await asyncio.gather(*tasks)
+        await asyncio.gather(*tasks, *background_tasks)
     finally:
         shutdown_event.set()
-        for task in (*tasks, backup_task, telegram_task):
+        for task in (*tasks, *background_tasks):
             if not task.done():
                 task.cancel()
-        await asyncio.gather(*tasks, backup_task, telegram_task, return_exceptions=True)
+        await asyncio.gather(*tasks, *background_tasks, return_exceptions=True)
 
         clients = list(ACTIVE_CLIENTS.items())
         await asyncio.gather(
