@@ -57,20 +57,24 @@ The Discord supervisor creates an encrypted full-system backup five minutes afte
 
 Set `AI_BACKUP_ENCRYPTION_KEY` in the private runtime environment. Generate a Fernet-compatible 32-byte URL-safe Base64 key locally and keep it outside Git and Google Drive. New backups use streaming AES-256-GCM encryption and authenticated restore; older Fernet-encrypted backups remain restorable. Without this key, encrypted backup creation is blocked. Keep the key private and retain a separate secure copy; a backup cannot be decrypted without it.
 
-### Google Drive configuration (Service Account)
+### Google Drive configuration (personal Gmail / My Drive)
 
-Drive upload is optional and disabled by default. To enable it on Wispbyte:
+Drive upload is optional and disabled by default. For a personal Gmail **My Drive**, use user OAuth so uploaded files are owned by your Google account and count against its storage quota. Do not use a Service Account for personal My Drive uploads; Google Service Accounts do not have personal Drive storage quota.
 
-1. Create a Google Cloud service account and enable the Google Drive API in its project.
-2. Create/download its JSON key and upload that file privately to the bot application directory. Do not commit it to Git, put it in the runtime ZIP, or paste its contents into chat.
-3. Create a dedicated parent folder in Google Drive and share that folder with the service account's `client_email` as **Editor**.
-4. Set these private environment values on Wispbyte:
+1. In Google Cloud Console, select the project with the Google Drive API enabled. Configure the OAuth consent screen for the app and add your Gmail account as a test user if the app is in Testing.
+2. Create an OAuth Client ID with application type **Desktop app**. Keep the downloaded client secret private.
+3. Generate a refresh token for the scope `https://www.googleapis.com/auth/drive` using that OAuth client. Use Google's OAuth authorization-code flow with offline access and consent so a refresh token is issued. Keep the refresh token private; never paste it into chat or commit it.
+4. Set these values in the private runtime `.env`:
    - `GOOGLE_DRIVE_ENABLED=true`
-   - `GOOGLE_DRIVE_FOLDER_ID=<ID folder induk>`
-   - `GOOGLE_APPLICATION_CREDENTIALS=google-service-account.json` (or the actual private key-file path)
-5. Keep `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, and `GOOGLE_OAUTH_REFRESH_TOKEN` empty; this implementation authenticates with the Service Account JSON, not OAuth refresh tokens.
+   - `GOOGLE_DRIVE_FOLDER_ID=<ID folder induk di My Drive>`
+   - `GOOGLE_OAUTH_CLIENT_ID=<OAuth client ID>`
+   - `GOOGLE_OAUTH_CLIENT_SECRET=<OAuth client secret>`
+   - `GOOGLE_OAUTH_REFRESH_TOKEN=<refresh token>`
+5. The Gmail account that authorized OAuth must own the parent folder or have **Editor** access to it. The backup process creates and manages its five child folders under that parent.
 
-At first upload the bot creates/reuses five folders inside the parent folder: `DATABASE_UTAMA`, `DATABASE_ALTERNATIF`, `ARSIP`, `KONFIGURASI`, and `MANIFEST_BACKUP`. Encrypted backup uploads are downloaded again and SHA-256 checked before they are treated as verified. The sanitized `env.example` may be stored in `KONFIGURASI`; the live `.env`, service-account JSON, bot tokens, and API keys must never be uploaded as plaintext.
+When all three OAuth values are set, the backup module uses OAuth refresh-token authentication. If they are all empty, it retains the Service Account authentication path for a properly configured Shared Drive. If only some OAuth values are set, startup of a Drive operation fails with a configuration error instead of silently switching accounts.
+
+At first upload the bot creates/reuses five folders inside the parent folder: `DATABASE_UTAMA`, `DATABASE_ALTERNATIF`, `ARSIP`, `KONFIGURASI`, and `MANIFEST_BACKUP`. Encrypted backup uploads are downloaded again and SHA-256 checked before they are treated as verified. The sanitized `env.example` may be stored in `KONFIGURASI`; the live `.env`, OAuth client secret, refresh token, service-account JSON, bot tokens, and API keys must never be uploaded as plaintext.
 
 ### DB1 / DB2 recovery
 
