@@ -30,6 +30,17 @@ BACKUP_INTERVAL_SECONDS = 24 * 60 * 60
 BACKUP_RETRY_SECONDS = 60 * 60
 
 TEST_MODE = os.getenv("TEST_MODE", "false").strip().lower() in {"1", "true", "yes", "on"}
+TEST_BOTS = {
+    item.strip().lower()
+    for item in os.getenv("TEST_BOTS", "").split(",")
+    if item.strip()
+}
+BOT_TEST_NAMES = {
+    "polisi": "Pak Polisi",
+    "camat": "Pak Camat",
+    "manager": "AI Manager",
+    "marketing": "AI Marketing",
+}
 
 def retry_delay(attempt: int) -> int:
     """Exponential retry delay capped at five minutes."""
@@ -425,18 +436,39 @@ async def main() -> None:
     shutdown_event = asyncio.Event()
     tasks = []
     if TEST_MODE:
+        if "all" in TEST_BOTS:
+            selected_labels = labels
+        else:
+            unknown_bots = TEST_BOTS - BOT_TEST_NAMES.keys()
+            if unknown_bots:
+                logging.error(
+                    "TEST_BOTS berisi nama tidak dikenal: %s. "
+                    "Tidak ada bot Discord yang akan login.",
+                    ", ".join(sorted(unknown_bots)),
+                )
+                selected_labels = ()
+            else:
+                selected_labels = tuple(
+                    BOT_TEST_NAMES[name]
+                    for name in ("polisi", "camat", "manager", "marketing")
+                    if name in TEST_BOTS
+                )
+
         logging.warning(
-            "TEST_MODE aktif: empat bot Discord tidak akan login. "
-            "Backup dan Telegram Monitor tetap berjalan."
+            "TEST_MODE aktif: bot Discord yang dijalankan: %s. "
+            "Bot lain tidak akan login.",
+            ", ".join(selected_labels) if selected_labels else "tidak ada",
         )
     else:
-        tasks = [
-            asyncio.create_task(
-                guarded_supervisor(label, shutdown_event),
-                name=f"supervisor:{label}",
-            )
-            for label in labels
-        ]
+        selected_labels = labels
+
+    tasks = [
+        asyncio.create_task(
+            guarded_supervisor(label, shutdown_event),
+            name=f"supervisor:{label}",
+        )
+        for label in selected_labels
+    ]
 
     backup_task = asyncio.create_task(backup_loop(), name="daily-backup")
     telegram_task = asyncio.create_task(
