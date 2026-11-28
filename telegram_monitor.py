@@ -439,4 +439,182 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
+        logging.info("KOTA KITA Monitor dihentikan.") by_name.get(check_name.casefold(), [])
+            # A read-only API key omits UUIDs, so only accept an unambiguous name.
+            if len(candidates) == 1:
+                matched[label] = candidates[0]
+        return matched
+
+    async def monitor_once(self):
+        checks = await self.fetch_checks()
+        for name in self.settings["checks"]:
+            item = checks.get(name)
+            previous = await asyncio.to_thread(self.store.get_status, name)
+            old_status = previous["status"] if previous else None
+
+            if item is None:
+                status, last_ping = "unknown", None
+                if old_status != status:
+                    logging.error("Healthchecks check tidak ditemukan atau namanya ambigu: %s", name)
+                    await self.send_alert(
+                        f"⚠️ CHECK TIDAK TERSEDIA: {name}\n"
+                        "Check tidak ditemukan atau namanya tidak unik di Healthchecks.io. "
+                        "Status bot tidak dapat dipastikan."
+                    )
+                await asyncio.to_thread(self.store.update_status, name, status, last_ping)
+                continue
+
+            status = str(item.get("status", "unknown")).lower()
+            if status not in {"up", "down", "grace", "paused", "new"}:
+                status = "unknown"
+            last_ping = item.get("last_ping")
+            if old_status != status:
+                if status == "down":
+                    await self.send_alert(f"🔴 DOWN: {name}\nHealthchecks.io mendeteksi bot tidak mengirim heartbeat.")
+                elif status == "grace":
+                    await self.send_alert(f"🟠 TERLAMBAT: {name}\nBot belum mengirim heartbeat; masih dalam grace period.")
+                elif status == "up" and old_status in {"down", "grace"}:
+                    await self.send_alert(f"🟢 RECOVERED: {name}\nHeartbeat bot kembali normal.")
+                elif status == "up" and old_status == "unknown":
+                    await self.send_alert(
+                        f"🟢 CHECK KEMBALI TERDETEKSI: {name}\n"
+                        "Check Healthchecks.io sudah ditemukan kembali dan heartbeat berstatus UP."
+                    )
+            # Save only after the alert succeeds, so transient Telegram failures retry.
+            await asyncio.to_thread(self.store.update_status, name, status, last_ping)
+
+    async def monitor_loop(self):
+        while True:
+            try:
+                await self.monitor_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logging.error("Pemeriksaan Healthchecks gagal: %s", type(exc).__name__)
+            await asyncio.sleep(self.settings["poll_seconds"])
+
+    async def handle_update(self, update: dict):
+        message = update.get("message")
+        if not isinstance(message, dict):
+            return
+        sender = message.get("from") or {}
+        chat = message.get("chat") or {}
+        if sender.get("id") != self.settings["owner_id"] or chat.get("id") != self.settings["chat_id"]:
+            return
+
+        text = message.get("text", "")
+        if not isinstance(text, str) or not text.startswith("/"):
+            return
+        parts = text.split()
+        command = parts[0].split("@", 1)[0].lower()
+        reply = None
+
+        if command == "/status":
+            statuses = await asyncio.to_thread(self.store.get_statuses)
+            if not statuses:
+                reply = "Belum ada status. Pemeriksaan pertama sedang menunggu."
+            else:
+                labels = {name: status for name, status in (
+                    (row["check_name"], row["status"]) for row in statuses
+                )}
+                reply = "\n".join(
+                    f"{name}: {labels.get(name, 'BELUM ADA DATA').upper()}"
+                    for name in self.settings["checks"]
+                )
+        elif command == "/detail":
+            aliases = {
+                "polisi": "Pak Polisi",
+                "camat": "Pak Camat",
+                "manager": "AI Manager",
+                "marketing": "AI Marketing",
+            }
+            key = parts[1].lower() if len(parts) > 1 else ""
+            name = aliases.get(key)
+            if not name:
+                reply = "Gunakan: /detail polisi|camat|manager|marketing"
+            else:
+                row = await asyncio.to_thread(self.store.get_status, name)
+                if not row:
+                    reply = f"{name}: belum ada data status."
+                else:
+                    reply = (
+                        f"{name}\nStatus: {row['status'].upper()}\n"
+                        f"Last ping: {row['last_ping'] or 'belum ada'}\n"
+                        f"Diperbarui: {row['updated_at']}"
+                    )
+        elif command in {"/history", "/riwayat"}:
+            limit = 10
+            if len(parts) > 1:
+                try:
+                    limit = max(1, min(30, int(parts[1])))
+                except ValueError:
+                    reply = "Jumlah riwayat harus angka 1–30."
+            if reply is None:
+                events = await asyncio.to_thread(self.store.get_history, limit)
+                reply = "\n".join(
+                    f"{event['occurred_at']} | {event['check_name']}: "
+                    f"{(event['old_status'] or 'awal').upper()} → {event['new_status'].upper()}"
+                    for event in events
+                ) or "Belum ada riwayat perubahan status."
+        elif command in {"/start", "/help"}:
+            reply = (
+                "KOTA KITA Monitor\n"
+                "/status — status empat bot\n"
+                "/detail polisi|camat|manager|marketing — detail bot\n"
+                "/riwayat [1-30] — riwayat perubahan status"
+            )
+
+        if reply:
+            await self.telegram("sendMessage", {
+                "chat_id": self.settings["chat_id"],
+                "text": reply,
+                "disable_web_page_preview": True,
+            })
+
+    async def process_updates(self, updates: list[dict]) -> None:
+        for update in updates or []:
+            next_offset = int(update["update_id"]) + 1
+            await self.handle_update(update)
+            await asyncio.to_thread(self.store.set_offset, next_offset)
+            self.offset = next_offset
+
+    async def telegram_loop(self):
+        while True:
+            try:
+                params = {"timeout": 30, "allowed_updates": ["message"]}
+                if self.offset is not None:
+                    params["offset"] = self.offset
+                updates = await self.telegram("getUpdates", params)
+                await self.process_updates(updates)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logging.error("Telegram polling gagal: %s", type(exc).__name__)
+                await asyncio.sleep(5)
+
+    async def run(self):
+        timeout = aiohttp.ClientTimeout(total=40)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            self.session = session
+            try:
+                await self.send_alert("🟢 KOTA KITA Monitor aktif.")
+            except Exception as exc:
+                logging.warning("Notifikasi startup Telegram gagal: %s", type(exc).__name__)
+            await asyncio.gather(self.monitor_loop(), self.telegram_loop())
+
+
+async def main():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    settings = load_settings()
+    monitor = TelegramMonitor(settings)
+    await monitor.run()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
         logging.info("KOTA KITA Monitor dihentikan.")
