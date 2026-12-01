@@ -6,30 +6,28 @@ from telegram_monitor import TelegramMonitor
 
 
 class HealthchecksReadOnlyApiTests(unittest.IsolatedAsyncioTestCase):
-    async def test_matches_read_only_checks_by_name(self):
+    async def test_fetches_read_only_checks_by_id(self):
         with TemporaryDirectory() as temp:
             monitor = TelegramMonitor({
                 "db_path": Path(temp) / "monitor.sqlite3",
                 "api_key": "read-only-key",
-                "checks": {
-                    "Pak Polisi": "Pak Polisi",
-                    "Pak Camat": "Pak Camat",
-                },
+                "checks": {"Pak Polisi": "Pak Polisi", "Pak Camat": "Pak Camat"},
+                "check_ids": {"Pak Polisi": "polisi-id", "Pak Camat": "camat-id"},
             })
+            calls = []
 
             async def fake_api(url, *, headers=None, payload=None):
+                calls.append(url)
                 self.assertEqual(headers, {"X-Api-Key": "read-only-key"})
-                return {
-                    "checks": [
-                        {"name": "Pak Polisi", "status": "up"},
-                    ]
-                }
+                if url.endswith("/polisi-id"):
+                    return {"status": "up"}
+                raise RuntimeError("HTTP 404: not found")
 
             monitor.api_json = fake_api
             checks = await monitor.fetch_checks()
-
             self.assertEqual(checks["Pak Polisi"]["status"], "up")
             self.assertNotIn("Pak Camat", checks)
+            self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__":
