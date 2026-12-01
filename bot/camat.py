@@ -16,6 +16,7 @@ from ai_workers.camat_temp_voice import (
     handle_temp_voice_command,
 )
 from ai_workers.camat_message import handle_message_command
+from ai_workers.camat_afk import handle_afk_message
 import discord
 from discord.ext import commands
 
@@ -296,6 +297,8 @@ async def on_message(message):
 
     parts = content.split()
     command = parts[0].lower()
+    if await handle_afk_message(message, command, content):
+        return
     if await handle_temp_voice_command(message, command, parts):
         return
     if await handle_message_command(message, command, content):
