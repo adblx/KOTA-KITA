@@ -5,6 +5,11 @@ import re
 
 import discord
 
+from ai_workers.config import (
+    CAMAT_ENGLISH_CHANNEL_ID,
+    CAMAT_INDONESIAN_CHANNEL_ID,
+)
+
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +39,17 @@ def get_auto_reaction(content: str) -> str | None:
 async def handle_auto_react(message: discord.Message) -> bool:
     """Add one lightweight keyword-based reaction to a member message."""
     if message.guild is None or message.author.bot or not message.content:
+        return False
+
+    allowed_channels = {
+        channel_id
+        for channel_id in (
+            CAMAT_INDONESIAN_CHANNEL_ID,
+            CAMAT_ENGLISH_CHANNEL_ID,
+        )
+        if channel_id > 0
+    }
+    if message.channel.id not in allowed_channels:
         return False
 
     emoji = get_auto_reaction(message.content)
