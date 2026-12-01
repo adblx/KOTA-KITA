@@ -70,7 +70,7 @@ def _register_temp_room(guild_id: int, channel_id: int, owner_id: int) -> None:
 
 
 def _get_temp_room_owner(guild_id: int, channel_id: int) -> int | None:
-    with _connect_registry() as connection:
+    with _registry_connection() as connection:
         row = connection.execute(
             """
             SELECT owner_id FROM camat_temp_voice_rooms
@@ -82,7 +82,7 @@ def _get_temp_room_owner(guild_id: int, channel_id: int) -> int | None:
 
 
 def _list_temp_rooms(guild_id: int) -> list[int]:
-    with _connect_registry() as connection:
+    with _registry_connection() as connection:
         rows = connection.execute(
             """
             SELECT channel_id FROM camat_temp_voice_rooms
@@ -94,7 +94,7 @@ def _list_temp_rooms(guild_id: int) -> list[int]:
 
 
 def _delete_temp_room(channel_id: int) -> None:
-    with _connect_registry() as connection:
+    with _registry_connection() as connection:
         connection.execute(
             "DELETE FROM camat_temp_voice_rooms WHERE channel_id = ?",
             (str(channel_id),),
