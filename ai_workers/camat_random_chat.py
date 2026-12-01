@@ -19,6 +19,7 @@ _HISTORY_LIMIT = 8
 _MAX_REPLY_LENGTH = 1800
 _GREETING_COOLDOWN_SECONDS = 30
 _last_greeting: dict[tuple[int, int], float] = {}
+_last_greeting_reply: str | None = None
 
 _GREETING_REPLIES = (
     "Halo, {member}! Hari yang cerah yaa ☀️",
@@ -132,24 +133,45 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
     if bot_user is None:
         return False
 
-    # Sapaan "halo" dibalas tanpa perlu mention Pak Camat.
+    # Balas sapaan umum tanpa perlu mention Pak Camat.
     if bot_user not in message.mentions:
-        if re.fullmatch(r"halo[!.?, ]*", message.content.strip(), re.IGNORECASE):
-            key = (message.guild.id, message.author.id)
-            now = time.monotonic()
-            if now - _last_greeting.get(key, 0.0) < _GREETING_COOLDOWN_SECONDS:
-                return True
-            _last_greeting[key] = now
-            reply = random.choice(_GREETING_REPLIES).format(
-                member=message.author.display_name
+        greeting = message.content.strip().lower()
+        greeting = re.sub(r"[!.,?\\s]+$", "", greeting)
+        is_greeting = bool(
+            re.fullmatch(
+                r"(?:"
+                r"h+a+l+o+|h+a+l+l+o+|h+a+i+|h+e+y+|h+i+|h+e+l+o+|h+e+l+l+o+|"
+                r"pagi|siang|sore|malam|"
+                r"selamat\\s+(?:pagi|siang|sore|malam)|"
+                r"ass?alamualaikum|"
+                r"permisi"
+                r")(?:\\s+(?:semua|guys|warga|min|pak camat))?",
+                greeting,
+                re.IGNORECASE,
             )
-            await message.reply(
-                reply,
-                mention_author=False,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
+        )
+        if not is_greeting:
+            return False
+
+        key = (message.guild.id, message.author.id)
+        now = time.monotonic()
+        if now - _last_greeting.get(key, 0.0) < _GREETING_COOLDOWN_SECONDS:
             return True
-        return False
+        _last_greeting[key] = now
+
+        global _last_greeting_reply
+        available_replies = [
+            reply for reply in _GREETING_REPLIES
+            if reply != _last_greeting_reply
+        ]
+        selected_reply = random.choice(available_replies or _GREETING_REPLIES)
+        _last_greeting_reply = selected_reply
+        await message.reply(
+            selected_reply.format(member=message.author.display_name),
+            mention_author=False,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return True
 
     prompt = _clean_bot_mention(message.content, bot_user.id)
     if not prompt and not message.reference:
