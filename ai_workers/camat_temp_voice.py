@@ -3,22 +3,93 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sqlite3
 import time
+from pathlib import Path
 
 import discord
+from ai_workers import config
 from ai_workers.config import env_int
 
 
 CREATE_CHANNEL_ID = env_int("CAMAT_TEMP_VOICE_CREATE_CHANNEL_ID", 0, minimum=0)
 TEMP_CATEGORY_ID = env_int("CAMAT_TEMP_VOICE_CATEGORY_ID", 0, minimum=0)
-TEMP_ROOM_PREFIX = "🔊・"
+LEGACY_TEMP_ROOM_PREFIX = "🔊・"
 _GUILD_LOCKS: dict[int, asyncio.Lock] = {}
 
-# Cloudflare/IP-level 429 is not fixed by retrying immediately.
 _CREATE_COOLDOWN_UNTIL = 0.0
 _CREATE_RATE_LIMIT_HITS = 0
 _CREATE_COOLDOWN_BASE = 15 * 60
 _CREATE_COOLDOWN_MAX = 12 * 60 * 60
+
+
+def _database_path() -> Path:
+    path = Path(config.DB_PATH)
+    return path if path.is_absolute() else config.PROJECT_ROOT / path
+
+
+def _connect_registry() -> sqlite3.Connection:
+    path = _database_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path, timeout=15)
+    connection.execute("PRAGMA busy_timeout = 15000")
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS camat_temp_voice_rooms (
+            channel_id TEXT PRIMARY KEY,
+            guild_id TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    return connection
+
+
+def _register_temp_room(guild_id: int, channel_id: int, owner_id: int) -> None:
+    with _connect_registry() as connection:
+        connection.execute(
+            """
+            INSERT INTO camat_temp_voice_rooms (channel_id, guild_id, owner_id)
+            VALUES (?, ?, ?)
+            ON CONFLICT(channel_id) DO UPDATE SET
+                guild_id = excluded.guild_id,
+                owner_id = excluded.owner_id
+            """,
+            (str(channel_id), str(guild_id), str(owner_id)),
+        )
+
+
+def _get_temp_room_owner(guild_id: int, channel_id: int) -> int | None:
+    with _connect_registry() as connection:
+        row = connection.execute(
+            """
+            SELECT owner_id FROM camat_temp_voice_rooms
+            WHERE guild_id = ? AND channel_id = ?
+            """,
+            (str(guild_id), str(channel_id)),
+        ).fetchone()
+    return int(row[0]) if row else None
+
+
+def _list_temp_rooms(guild_id: int) -> list[int]:
+    with _connect_registry() as connection:
+        rows = connection.execute(
+            """
+            SELECT channel_id FROM camat_temp_voice_rooms
+            WHERE guild_id = ?
+            """,
+            (str(guild_id),),
+        ).fetchall()
+    return [int(row[0]) for row in rows]
+
+
+def _delete_temp_room(channel_id: int) -> None:
+    with _connect_registry() as connection:
+        connection.execute(
+            "DELETE FROM camat_temp_voice_rooms WHERE channel_id = ?",
+            (str(channel_id),),
+        )
 
 
 def _guild_lock(guild_id: int) -> asyncio.Lock:
@@ -26,14 +97,7 @@ def _guild_lock(guild_id: int) -> asyncio.Lock:
 
 
 def _room_owner(channel: discord.VoiceChannel) -> int | None:
-    # VoiceChannel in discord.py has no .topic attribute. Identify the owner
-    # through a dedicated channel overwrite instead.
-    for target, overwrite in channel.overwrites.items():
-        if isinstance(target, discord.Role):
-            continue
-        if overwrite.manage_channels is True:
-            return target.id
-    return None
+    return _get_temp_room_owner(channel.guild.id, channel.id)
 
 
 def _temp_room_category_id(guild: discord.Guild) -> int | None:
@@ -46,24 +110,18 @@ def _temp_room_category_id(guild: discord.Guild) -> int | None:
     return trigger.category_id if isinstance(trigger, discord.VoiceChannel) else None
 
 
-def _is_temp_room(
-    channel: discord.abc.GuildChannel,
-    category_id: int | None,
-) -> bool:
-    # Fail closed: only inspect rooms in the configured Join-to-Create category.
-    protected_ids = {CREATE_CHANNEL_ID}
-    raw_voice_id = os.getenv("CAMAT_VOICE_CHANNEL_ID", "").strip()
-    if raw_voice_id.isdigit():
-        protected_ids.add(int(raw_voice_id))
+def _is_temp_room(channel: discord.abc.GuildChannel) -> bool:
     return (
-        bool(CREATE_CHANNEL_ID)
-        and isinstance(channel, discord.VoiceChannel)
-        and channel.id not in protected_ids
-        and category_id is not None
-        and channel.category_id == category_id
-        and channel.name.startswith(TEMP_ROOM_PREFIX)
-        and _room_owner(channel) is not None
+        isinstance(channel, discord.VoiceChannel)
+        and _get_temp_room_owner(channel.guild.id, channel.id) is not None
     )
+
+
+def _legacy_room_owner(channel: discord.VoiceChannel) -> int | None:
+    for target, overwrite in channel.overwrites.items():
+        if not isinstance(target, discord.Role) and overwrite.manage_channels is True:
+            return target.id
+    return None
 
 
 def _create_cooldown_remaining() -> int:
@@ -90,7 +148,7 @@ async def on_temp_voice_state_update(
     before: discord.VoiceState,
     after: discord.VoiceState,
 ) -> None:
-    """Create Join-to-Create rooms and remove them when they become empty."""
+    """Create Join-to-Create rooms and remove registered rooms when empty."""
     if member.bot or member.guild is None:
         return
 
@@ -102,7 +160,7 @@ async def on_temp_voice_state_update(
                 logging.error(
                     "[TEMP VOICE] Trigger belum dikonfigurasi "
                     "(CAMAT_TEMP_VOICE_CREATE_CHANNEL_ID=0/kosong). "
-                    "Member=%s masuk channel=%s (%s); samakan ID ini dengan channel pemicu.",
+                    "Member=%s masuk channel=%s (%s).",
                     member.id, joined.name, joined.id,
                 )
             elif joined.id == CREATE_CHANNEL_ID:
@@ -110,11 +168,12 @@ async def on_temp_voice_state_update(
                     "[TEMP VOICE] Trigger terdeteksi: guild=%s member=%s channel=%s",
                     guild.id, member.id, joined.id,
                 )
+
         if CREATE_CHANNEL_ID and joined and joined.id == CREATE_CHANNEL_ID:
             remaining = _create_cooldown_remaining()
             if remaining:
                 logging.warning(
-                    "[TEMP VOICE] Pembuatan room dalam cooldown selama %s detik lagi; "
+                    "[TEMP VOICE] Pembuatan room cooldown %s detik; "
                     "tidak mengirim permintaan ke Discord.",
                     remaining,
                 )
@@ -127,8 +186,7 @@ async def on_temp_voice_state_update(
             )
             if not isinstance(category, discord.CategoryChannel):
                 logging.error(
-                    "[TEMP VOICE] Kategori tujuan tidak ditemukan/invalid: %s. "
-                    "Periksa CAMAT_TEMP_VOICE_CATEGORY_ID.",
+                    "[TEMP VOICE] Kategori tujuan tidak ditemukan/invalid: %s.",
                     TEMP_CATEGORY_ID or joined.category_id,
                 )
                 return
@@ -137,60 +195,47 @@ async def on_temp_voice_state_update(
             if bot_member is None:
                 logging.error("[TEMP VOICE] Member bot tidak tersedia; room tidak dibuat.")
                 return
-            # Manage Channels is evaluated on the trigger's category because
-            # channel overwrites can change the bot's effective permission.
-            permission_source = category
-            category_permissions = permission_source.permissions_for(bot_member)
-            channel_permissions = joined.permissions_for(bot_member)
+
+            category_permissions = category.permissions_for(bot_member)
+            trigger_permissions = joined.permissions_for(bot_member)
             missing = []
             if not category_permissions.manage_channels:
                 missing.append("manage_channels (kategori trigger)")
             if not category_permissions.manage_roles:
-                missing.append("manage_roles (untuk permission overwrite pemilik)")
-            if not channel_permissions.move_members:
+                missing.append("manage_roles (permission overwrite pemilik)")
+            if not trigger_permissions.move_members:
                 missing.append("move_members (channel trigger)")
             if missing:
                 logging.error(
-                    "[TEMP VOICE] Izin bot belum cukup pada channel pemicu: %s. "
-                    "Room tidak dibuat agar tidak meninggalkan room kosong.",
+                    "[TEMP VOICE] Izin bot belum cukup: %s. Room tidak dibuat.",
                     ", ".join(missing),
                 )
                 return
 
             try:
-                # Inherit access from the category. Do not copy trigger-channel
-                # overwrites: they may contain role targets the bot cannot manage.
-                owner_overwrite = discord.PermissionOverwrite(manage_channels=True)
                 room = await guild.create_voice_channel(
-                    name=f"{TEMP_ROOM_PREFIX}{member.display_name}'s room"[:100],
+                    name=f"{member.display_name}'s room"[:100],
                     category=category,
                     bitrate=joined.bitrate,
                     user_limit=0,
-                    overwrites={member: owner_overwrite},
+                    overwrites={
+                        member: discord.PermissionOverwrite(manage_channels=True)
+                    },
                     reason=f"Temporary voice room untuk {member} ({member.id})",
                 )
             except discord.Forbidden:
-                logging.error(
-                    "[TEMP VOICE] Discord menolak pembuatan room: bot=%s roles=%s "
-                    "category=%s manage_channels=%s manage_roles=%s trigger=%s "
-                    "move_members=%s member=%s",
-                    bot_member.id,
-                    [(role.name, role.id, role.position) for role in bot_member.roles],
-                    category.id,
-                    category_permissions.manage_channels,
-                    category_permissions.manage_roles,
-                    joined.id,
-                    channel_permissions.move_members,
-                    member.id,
-                    exc_info=True,
+                logging.exception(
+                    "[TEMP VOICE] Discord menolak pembuatan room. "
+                    "guild=%s category=%s trigger=%s member=%s",
+                    guild.id, category.id, joined.id, member.id,
                 )
                 return
             except discord.HTTPException as error:
                 if error.status == 429:
                     cooldown = _activate_create_cooldown(error)
                     logging.warning(
-                        "[TEMP VOICE] Discord/Cloudflare rate limit (429). "
-                        "Pembuatan room dihentikan sementara selama %s detik.",
+                        "[TEMP VOICE] Rate limit 429. Pembuatan room dihentikan "
+                        "selama %s detik.",
                         cooldown,
                     )
                 else:
@@ -202,70 +247,126 @@ async def on_temp_voice_state_update(
                 _CREATE_RATE_LIMIT_HITS = 0
 
             try:
-                await member.move_to(room, reason="Memindahkan pemilik ke room sementara")
-                logging.info(
-                    "[TEMP VOICE] Room dibuat: guild=%s channel=%s owner=%s",
-                    guild.id, room.id, member.id,
-                )
-            except (discord.Forbidden, discord.HTTPException):
+                _register_temp_room(guild.id, room.id, member.id)
+            except Exception:
                 logging.exception(
-                    "[TEMP VOICE] Room berhasil dibuat tetapi pemindahan member gagal. "
-                    "guild=%s room=%s member=%s; room akan dibersihkan.",
-                    guild.id, room.id, member.id,
+                    "[TEMP VOICE] Gagal menyimpan ID room %s ke database; "
+                    "room akan dihapus agar tidak menjadi room yatim.",
+                    room.id,
                 )
                 try:
-                    await room.delete(reason="Pembersihan room karena pemilik gagal dipindahkan")
-                except discord.NotFound:
-                    pass
-                except (discord.Forbidden, discord.HTTPException):
+                    await room.delete(reason="Registry Temp Voice gagal disimpan")
+                except (discord.NotFound, discord.HTTPException, discord.Forbidden):
                     logging.exception(
-                        "[TEMP VOICE] Room yatim %s gagal dihapus setelah pemindahan gagal.",
+                        "[TEMP VOICE] Gagal menghapus room %s setelah penyimpanan DB gagal.",
                         room.id,
                     )
                 return
 
+            try:
+                await member.move_to(room, reason="Memindahkan pemilik ke room sementara")
+                logging.info(
+                    "[TEMP VOICE] Room dibuat dan diregistrasi: guild=%s channel=%s owner=%s",
+                    guild.id, room.id, member.id,
+                )
+            except (discord.Forbidden, discord.HTTPException):
+                logging.exception(
+                    "[TEMP VOICE] Room %s berhasil dibuat tetapi pemindahan member gagal.",
+                    room.id,
+                )
+                try:
+                    await room.delete(reason="Pemilik gagal dipindahkan ke room sementara")
+                except discord.NotFound:
+                    _delete_temp_room(room.id)
+                except (discord.Forbidden, discord.HTTPException):
+                    logging.exception(
+                        "[TEMP VOICE] Room yatim %s gagal dihapus; registry dipertahankan.",
+                        room.id,
+                    )
+                else:
+                    _delete_temp_room(room.id)
+                return
+
         old_channel = before.channel
-        trigger_category_id = _temp_room_category_id(guild)
-        if (
-            old_channel
-            and _is_temp_room(old_channel, trigger_category_id)
-            and not old_channel.members
-        ):
+        if old_channel and _is_temp_room(old_channel) and not old_channel.members:
             try:
                 await old_channel.delete(reason="Temporary voice room kosong")
+            except discord.NotFound:
+                _delete_temp_room(old_channel.id)
+            except (discord.Forbidden, discord.HTTPException):
+                logging.exception(
+                    "[TEMP VOICE] Gagal menghapus room kosong %s; registry dipertahankan.",
+                    old_channel.id,
+                )
+            else:
+                _delete_temp_room(old_channel.id)
                 logging.info(
                     "[TEMP VOICE] Room kosong dihapus: guild=%s channel=%s",
                     guild.id, old_channel.id,
                 )
-            except discord.NotFound:
-                pass
-            except (discord.Forbidden, discord.HTTPException):
-                logging.exception("[TEMP VOICE] Gagal menghapus room kosong %s", old_channel.id)
+
+
+async def on_temp_voice_channel_delete(channel: discord.abc.GuildChannel) -> None:
+    """Remove the registry row when an administrator deletes a registered room."""
+    if isinstance(channel, discord.VoiceChannel):
+        _delete_temp_room(channel.id)
 
 
 async def cleanup_temp_voice_rooms(bot: discord.Client) -> None:
-    """Remove empty temporary rooms left behind after a bot restart."""
+    """Recover registered rooms after restart; never identify rooms by their names."""
     for guild in bot.guilds:
-        trigger_category_id = _temp_room_category_id(guild)
-        if trigger_category_id is None:
-            logging.warning(
-                "[TEMP VOICE] Cleanup dilewati untuk guild %s: channel pemicu "
-                "tidak ditemukan atau belum dikonfigurasi.",
-                guild.id,
-            )
-            continue
-        for channel in list(guild.voice_channels):
-            if _is_temp_room(channel, trigger_category_id) and not channel.members:
-                try:
-                    await channel.delete(reason="Membersihkan temporary voice room kosong setelah restart")
-                except discord.NotFound:
-                    pass
-                except (discord.Forbidden, discord.HTTPException):
-                    logging.exception("[TEMP VOICE] Gagal membersihkan room %s", channel.id)
+        # One-time, conservative migration for old rooms that still have the
+        # former prefix and owner overwrite. New logic never depends on names.
+        category_id = _temp_room_category_id(guild)
+        if category_id is not None:
+            for channel in guild.voice_channels:
+                if (
+                    channel.category_id == category_id
+                    and channel.name.startswith(LEGACY_TEMP_ROOM_PREFIX)
+                    and _get_temp_room_owner(guild.id, channel.id) is None
+                ):
+                    owner_id = _legacy_room_owner(channel)
+                    if owner_id is not None:
+                        _register_temp_room(guild.id, channel.id, owner_id)
+                        logging.info(
+                            "[TEMP VOICE] Room lama dimigrasikan ke registry ID: %s",
+                            channel.id,
+                        )
+
+        for channel_id in _list_temp_rooms(guild.id):
+            channel = guild.get_channel(channel_id)
+            if not isinstance(channel, discord.VoiceChannel):
+                _delete_temp_room(channel_id)
+                logging.info(
+                    "[TEMP VOICE] Registry room yang sudah tidak ada dibersihkan: %s",
+                    channel_id,
+                )
+                continue
+            if channel.members:
+                continue
+            try:
+                await channel.delete(
+                    reason="Membersihkan temporary voice room kosong setelah restart"
+                )
+            except discord.NotFound:
+                _delete_temp_room(channel_id)
+            except (discord.Forbidden, discord.HTTPException):
+                logging.exception(
+                    "[TEMP VOICE] Gagal membersihkan room %s; registry dipertahankan.",
+                    channel_id,
+                )
+            else:
+                _delete_temp_room(channel_id)
+                logging.info(
+                    "[TEMP VOICE] Room kosong setelah restart dihapus: %s",
+                    channel_id,
+                )
 
 
-async def handle_temp_voice_command(message: discord.Message, command: str, parts: list[str]) -> bool:
-    """Handle owner-only room controls. Returns True when command was handled."""
+async def handle_temp_voice_command(
+    message: discord.Message, command: str, parts: list[str]
+) -> bool:
+    """Handle owner-only controls for rooms registered by channel ID."""
     commands = {"roomnama", "roomlimit", "roomlock", "roomunlock", "roomkick"}
     if command not in commands:
         return False
@@ -275,10 +376,10 @@ async def handle_temp_voice_command(message: discord.Message, command: str, part
 
     voice_state = message.author.voice
     room = voice_state.channel if voice_state else None
-    if not isinstance(room, discord.VoiceChannel) or not _is_temp_room(
-        room, _temp_room_category_id(message.guild)
-    ):
-        await message.reply("Kamu harus berada di room voice sementara untuk memakai perintah ini.")
+    if not isinstance(room, discord.VoiceChannel) or not _is_temp_room(room):
+        await message.reply(
+            "Kamu harus berada di room voice sementara untuk memakai perintah ini."
+        )
         return True
 
     if _room_owner(room) != message.author.id:
@@ -291,17 +392,25 @@ async def handle_temp_voice_command(message: discord.Message, command: str, part
             if not name:
                 await message.reply("Format: `roomnama Nama Room`")
             else:
-                room_name = f"{TEMP_ROOM_PREFIX}{name}"[:100]
-                await room.edit(name=room_name, reason="Pemilik mengganti nama temporary room")
-                await message.reply(f"Nama room diubah menjadi **{name}**.")
+                await room.edit(
+                    name=name[:100],
+                    reason="Pemilik mengganti nama temporary room",
+                )
+                await message.reply(f"Nama room diubah menjadi **{name[:100]}**.")
 
         elif command == "roomlimit":
             if len(parts) != 2 or not parts[1].isdigit() or not 0 <= int(parts[1]) <= 99:
                 await message.reply("Format: `roomlimit 0-99` (0 = tanpa batas).")
             else:
                 limit = int(parts[1])
-                await room.edit(user_limit=limit, reason="Pemilik mengubah batas anggota room")
-                await message.reply(f"Batas anggota room diubah menjadi **{'tanpa batas' if limit == 0 else limit}**.")
+                await room.edit(
+                    user_limit=limit,
+                    reason="Pemilik mengubah batas anggota room",
+                )
+                await message.reply(
+                    f"Batas anggota room diubah menjadi "
+                    f"**{'tanpa batas' if limit == 0 else limit}**."
+                )
 
         elif command in ("roomlock", "roomunlock"):
             overwrite = room.overwrites_for(message.guild.default_role)
@@ -311,20 +420,34 @@ async def handle_temp_voice_command(message: discord.Message, command: str, part
                 overwrite=overwrite,
                 reason="Pemilik mengunci atau membuka temporary room",
             )
-            await message.reply("Room berhasil **dikunci**." if command == "roomlock" else "Room berhasil **dibuka**.")
+            await message.reply(
+                "Room berhasil **dikunci**."
+                if command == "roomlock"
+                else "Room berhasil **dibuka**."
+            )
 
         elif command == "roomkick":
             target = message.mentions[0] if message.mentions else None
             if target is None or target.voice is None or target.voice.channel.id != room.id:
-                await message.reply("Format: `roomkick @anggota` (anggota harus berada di room yang sama).")
+                await message.reply(
+                    "Format: `roomkick @anggota` "
+                    "(anggota harus berada di room yang sama)."
+                )
             elif not room.permissions_for(message.guild.me).move_members:
-                await message.reply("Pak Camat membutuhkan izin **Move Members** untuk mengeluarkan anggota.")
+                await message.reply(
+                    "Pak Camat membutuhkan izin **Move Members** untuk mengeluarkan anggota."
+                )
             else:
-                await target.move_to(None, reason=f"Dikeluarkan dari temporary room oleh pemilik {message.author.id}")
+                await target.move_to(
+                    None,
+                    reason=f"Dikeluarkan dari temporary room oleh pemilik {message.author.id}",
+                )
                 await message.reply(f"{target.mention} dikeluarkan dari room.")
 
     except discord.Forbidden:
-        await message.reply("Pak Camat tidak memiliki izin yang diperlukan untuk mengatur room ini.")
+        await message.reply(
+            "Pak Camat tidak memiliki izin yang diperlukan untuk mengatur room ini."
+        )
     except discord.HTTPException:
         logging.exception("[TEMP VOICE] Gagal menjalankan %s", command)
         await message.reply("Perintah gagal dijalankan. Periksa log Pak Camat.")
