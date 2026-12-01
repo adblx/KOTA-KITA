@@ -188,7 +188,7 @@ class SuggestionPanelView(discord.ui.View):
 
 
 async def ensure_suggestion_panel(bot: discord.Client) -> None:
-    """Create the intake panel once; avoid duplicates on reconnect."""
+    """Create or update the suggestion panel without duplicating it."""
     channel = await _get_text_channel(bot, CAMAT_SUGGESTION_INTAKE_CHANNEL_ID)
     if channel is None:
         log.warning(
@@ -197,12 +197,14 @@ async def ensure_suggestion_panel(bot: discord.Client) -> None:
         return
 
     try:
+        existing_panel = None
         async for message in channel.history(limit=50):
             if message.author.id == bot.user.id and any(
                 embed.footer and _PANEL_MARKER in embed.footer.text
                 for embed in message.embeds
             ):
-                return
+                existing_panel = message
+                break
 
         created_at = datetime.now(ZoneInfo("Asia/Jakarta"))
         timestamp_text = (
@@ -212,8 +214,8 @@ async def ensure_suggestion_panel(bot: discord.Client) -> None:
         embed = discord.Embed(
             title="💡 SARAN WARGA KOTA KITA",
             description=(
-                "Punya saran untuk KOTA KITA?\n"
-                "Tekan tombol **Tambah Saran** di bawah pesan ini.\n\n"
+                "Punya saran untuk KOTA KITA?\\n"
+                "Tekan tombol **Tambah Saran** di bawah pesan ini.\\n\\n"
                 "Nama boleh dikosongkan untuk mengirim secara anonim. "
                 "Saran maksimal 500 karakter."
             ),
@@ -224,12 +226,20 @@ async def ensure_suggestion_panel(bot: discord.Client) -> None:
             text=f"KOTA KITA | Kotak Saran • {timestamp_text} | {_PANEL_MARKER}"
         )
 
-        await channel.send(
-            embed=embed,
-            view=SuggestionPanelView(),
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-        log.info("[CAMAT SARAN] Panel kirim saran berhasil dipasang.")
+        if existing_panel:
+            await existing_panel.edit(
+                embed=embed,
+                view=SuggestionPanelView(),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            log.info("[CAMAT SARAN] Panel kirim saran berhasil diperbarui.")
+        else:
+            await channel.send(
+                embed=embed,
+                view=SuggestionPanelView(),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            log.info("[CAMAT SARAN] Panel kirim saran berhasil dipasang.")
     except discord.Forbidden:
         log.error("[CAMAT SARAN] Tidak punya izin membaca riwayat atau mengirim pesan di channel intake.")
     except discord.HTTPException:
