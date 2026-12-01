@@ -10,6 +10,7 @@ import discord
 
 from ai_workers.inference import InferenceClient, InferenceUnavailable
 from ai_workers.camat_greeting_data import GREETING_GROUPS
+from ai_workers.config import CAMAT_ASK_CHANNEL_ID
 
 
 log = logging.getLogger(__name__)
@@ -22,11 +23,6 @@ _GREETING_COOLDOWN_SECONDS = 30
 _last_greeting: dict[tuple[int, int], float] = {}
 _last_greeting_reply: dict[str, str] = {}
 
-# Pak Camat hanya merespons di channel yang memang disediakan untuk bahasanya.
-_CHANNEL_LANGUAGES = {
-    1577421915675697245: "id",
-    1577422370963202230: "en",
-}
 _INDONESIAN_WORDS = frozenset("""
 aku kamu saya anda yang dan di ke dari untuk ini itu apa bagaimana gimana kabar
 halo hallo hai assalamualaikum syalom shalom namaste permisi punten selamat pagi siang sore malam makasih terima kasih tolong bantu dong kok kenapa
@@ -166,18 +162,12 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
     if bot_user is None:
         return False
 
-    channel_language = _CHANNEL_LANGUAGES.get(message.channel.id)
-    if channel_language is None:
+    # Greeting dan fitur tanya/mention hanya aktif di channel Tanya Pak Camat.
+    if not CAMAT_ASK_CHANNEL_ID or message.channel.id != CAMAT_ASK_CHANNEL_ID:
         return False
 
-    message_text = re.sub(r"<@!?\d+>", "", message.content).strip(" \t\n,:;-")
-    detected_language = (
-        channel_language
-        if not message_text
-        else _detect_message_language(message.content)
-    )
-    if detected_language != channel_language:
-        return False
+    # Di channel ini, balas mengikuti bahasa pesan anggota.
+    channel_language = _detect_message_language(message.content) or "id"
 
     # Balas sapaan umum tanpa perlu mention Pak Camat.
     if bot_user not in message.mentions:
