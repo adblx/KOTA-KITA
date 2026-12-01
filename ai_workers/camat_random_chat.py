@@ -136,21 +136,34 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
     # Balas sapaan umum tanpa perlu mention Pak Camat.
     if bot_user not in message.mentions:
         greeting = message.content.strip().lower()
-        greeting = re.sub(r"[!.,?\s]+$", "", greeting)
-        is_greeting = bool(
-            re.fullmatch(
-                r"(?:"
-                r"h+a+l+o+|h+a+l+l+o+|h+a+i+|h+e+y+|h+i+|h+e+l+o+|h+e+l+l+o+|"
-                r"pagi|siang|sore|malam|"
-                r"selamat\s+(?:pagi|siang|sore|malam)|"
-                r"ass?alamualaikum|"
-                r"permisi"
-                r")(?:\s+(?:semua|guys|warga|min|pak camat))?",
-                greeting,
-                re.IGNORECASE,
-            )
+        greeting = re.sub(r"[!.,?]+$", "", greeting).strip()
+        # Variasi huruf berulang diterima: "pagii", "halooo", "malemmm".
+        greeting_patterns = (
+            r"h+a+l+o+",
+            r"h+a+l+l+o+",
+            r"h+e+l+o+",
+            r"h+e+l+l+o+",
+            r"h+a+i+",
+            r"h+i+",
+            r"h+e+y+",
+            r"p+a+g+i+",
+            r"s+i+a+n+g+",
+            r"s+o+r+e+",
+            r"m+a+l+a+m+",
+            r"m+a+l+e+m+",
+            r"s+e+l+a+m+a+t+\\s+(?:p+a+g+i+|s+i+a+n+g+|s+o+r+e+|m+a+l+a+m+|m+a+l+e+m+)",
+            r"a+s+s+a+l+a+m+u+a+l+a+i+k+u+m+",
+            r"w+a+a+l+a+i+k+u+m+s+a+l+a+m+",
+            r"s+a+l+a+m+",
+            r"p+e+r+m+i+s+i+",
+            r"a+p+a+\\s+k+a+b+a+r+",
         )
-        if not is_greeting:
+        greeting_regex = (
+            r"(?:"
+            + "|".join(greeting_patterns)
+            + r")(?:\\s+(?:semua|guys|warga|min|pak camat|semuanya))?"
+        )
+        if not re.fullmatch(greeting_regex, greeting, re.IGNORECASE):
             return False
 
         key = (message.guild.id, message.author.id)
