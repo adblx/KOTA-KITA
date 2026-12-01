@@ -11,6 +11,7 @@ load_dotenv(BASE_DIR / ".env", override=False)
 from ai_workers.camat_find_voice import handle_find_voice_command
 from ai_workers.camat_temp_voice import (
     on_temp_voice_state_update,
+    on_temp_voice_channel_delete,
     cleanup_temp_voice_rooms,
     handle_temp_voice_command,
 )
@@ -117,6 +118,7 @@ bot.add_listener(
     on_temp_voice_state_update,
     "on_voice_state_update",
 )
+bot.add_listener(on_temp_voice_channel_delete, "on_guild_channel_delete")
 bot.add_listener(on_member_join)
 
 
