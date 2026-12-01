@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import discord
 
@@ -60,7 +62,14 @@ async def publish_suggestion(
         color=discord.Color.gold(),
     )
     embed.add_field(name="Pengirim", value=display_name, inline=False)
-    embed.set_footer(text="Berikan pendapatmu dengan ✅ atau ❌")
+    created_at = datetime.now(ZoneInfo("Asia/Jakarta"))
+    timestamp_text = (
+        f"{created_at.strftime('%d/%m/%Y')} "
+        f"{created_at.hour}:{created_at.strftime('%M')}"
+    )
+    embed.set_footer(
+        text=f"KOTA KITA | Kotak Saran • {timestamp_text}"
+    )
 
     try:
         sent = await channel.send(
@@ -70,6 +79,20 @@ async def publish_suggestion(
     except discord.HTTPException:
         log.exception("[CAMAT SARAN] Gagal mengirim saran.")
         return None
+
+    # Setiap saran memiliki thread diskusi sendiri.
+    try:
+        await sent.create_thread(
+            name="Berikan tanggapan",
+            auto_archive_duration=1440,
+        )
+    except discord.Forbidden:
+        log.error(
+            "[CAMAT SARAN] Saran terkirim, tetapi Pak Camat tidak punya "
+            "izin membuat thread di channel tujuan."
+        )
+    except discord.HTTPException:
+        log.exception("[CAMAT SARAN] Gagal membuat thread tanggapan.")
 
     for emoji in ("✅", "❌"):
         try:
