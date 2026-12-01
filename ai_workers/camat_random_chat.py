@@ -135,7 +135,7 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
             reply for reply in GREETING_REPLIES
             if reply != _last_greeting_reply
         ]
-        selected_reply = random.choice(available_replies or _GREETING_REPLIES)
+        selected_reply = random.choice(available_replies or GREETING_REPLIES)
         _last_greeting_reply = selected_reply
         await message.reply(
             selected_reply.format(member=message.author.display_name),
