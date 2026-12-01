@@ -126,6 +126,15 @@ CAMAT_ASK_CHANNEL_ID = env_int(
 )
 
 
+# Pak Camat suggestion channels
+CAMAT_SUGGESTION_INTAKE_CHANNEL_ID = env_int(
+    "CAMAT_SUGGESTION_INTAKE_CHANNEL_ID", 0, minimum=0
+)
+CAMAT_SUGGESTION_CHANNEL_ID = env_int(
+    "CAMAT_SUGGESTION_CHANNEL_ID", 0, minimum=0
+)
+
+
 # Storage / Drive
 DB_PATH = os.getenv(
     "AI_WORKER_DB_PATH", "data/ai_workers.sqlite3"
