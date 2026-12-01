@@ -22,6 +22,41 @@ _GREETING_COOLDOWN_SECONDS = 30
 _last_greeting: dict[tuple[int, int], float] = {}
 _last_greeting_reply: dict[str, str] = {}
 
+# Pak Camat hanya merespons di channel yang memang disediakan untuk bahasanya.
+_CHANNEL_LANGUAGES = {
+    1577421915675697245: "id",
+    1577422370963202230: "en",
+}
+_INDONESIAN_WORDS = frozenset("""
+aku kamu saya anda yang dan di ke dari untuk ini itu apa bagaimana gimana kabar
+selamat pagi siang sore malam makasih terima kasih tolong bantu dong kok kenapa
+bisa mau tidak gak ga nggak iya ya sudah dengan kalau karena sedang siapa
+dimana kapan mengapa boleh jangan banget bangetnya warga teman semua
+""".split())
+_ENGLISH_WORDS = frozenset("""
+i me my you your we our they them he she it the a an and or but if then
+is am are was were be been do does did can could would should will what
+how when where why who which hello hi hey good morning afternoon evening
+night thanks thank please help with this that these those have has had
+""".split())
+_ENGLISH_GREETING_REPLIES = (
+    "Hello, {member}! Great to see you here. 👋",
+    "Hey, {member}! How's your day going?",
+    "Hi there, {member}! Welcome to the conversation.",
+    "Good to see you, {member}! Hope you're doing well.",
+    "Hello, {member}! What's new today?",
+    "Hey! Glad you stopped by, {member}.",
+    "Hi, {member}! Feel free to join the chat.",
+    "Good day, {member}! Sending warm greetings from Pak Camat.",
+    "What's up, {member}? Hope you're having a great day!",
+    "Hello there, {member}! How are things?",
+    "Hey, {member}! Hope everything is going smoothly.",
+    "Hiya, {member}! Nice to have you with us.",
+    "Welcome, {member}! Enjoy your time in KOTA KITA.",
+    "Hello, {member}! Anything you'd like to share?",
+    "Hey there, {member}! Have a wonderful day.",
+)
+
 
 _SYSTEM_PROMPT = """Kamu adalah Pak Camat, asisten warga resmi komunitas Discord KOTA KITA.
 Balas dalam bahasa Indonesia yang natural, santai, ramah, dan relevan. Jangan memanggil anggota dengan nama yang tidak mereka berikan sendiri.
@@ -84,6 +119,21 @@ PERILAKU UMUM:
 - Jangan gunakan markdown berlebihan. Hindari menyebut bahwa kamu adalah model AI."""
 
 
+def _detect_message_language(content: str) -> str | None:
+    """Deteksi ringan bahasa pesan tanpa dependensi eksternal."""
+    content = re.sub(r"<@!?\\d+>", "", content.casefold())
+    words = re.findall(r"[a-z']+", content)
+    if not words:
+        return None
+
+    indonesian_score = sum(word in _INDONESIAN_WORDS for word in words)
+    english_score = sum(word in _ENGLISH_WORDS for word in words)
+
+    if indonesian_score == english_score:
+        return None
+    return "id" if indonesian_score > english_score else "en"
+
+
 def _clean_bot_mention(content: str, bot_id: int) -> str:
     content = re.sub(rf"<@!?{bot_id}>", "", content)
     return content.strip(" \t\n,:;-")
@@ -116,6 +166,14 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
     if bot_user is None:
         return False
 
+    channel_language = _CHANNEL_LANGUAGES.get(message.channel.id)
+    if channel_language is None:
+        return False
+
+    detected_language = _detect_message_language(message.content)
+    if detected_language != channel_language:
+        return False
+
     # Balas sapaan umum tanpa perlu mention Pak Camat.
     if bot_user not in message.mentions:
         greeting = message.content.casefold().strip()
@@ -140,11 +198,16 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
             return True
         _last_greeting[key] = now
 
-        replies = GREETING_GROUPS[greeting_group]["replies"]
-        previous_reply = _last_greeting_reply.get(greeting_group)
+        replies = (
+            _ENGLISH_GREETING_REPLIES
+            if channel_language == "en"
+            else GREETING_GROUPS[greeting_group]["replies"]
+        )
+        previous_key = f"{channel_language}:{greeting_group}"
+        previous_reply = _last_greeting_reply.get(previous_key)
         available_replies = [reply for reply in replies if reply != previous_reply]
         selected_reply = random.choice(available_replies or replies)
-        _last_greeting_reply[greeting_group] = selected_reply
+        _last_greeting_reply[previous_key] = selected_reply
         await message.reply(
             selected_reply.format(member=message.author.display_name),
             mention_author=False,
@@ -155,7 +218,11 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
     prompt = _clean_bot_mention(message.content, bot_user.id)
     if not prompt and not message.reference:
         await message.reply(
-            "Iya, ada yang bisa Pak Camat bantu?",
+            (
+                "Yes, how can I help you?"
+                if channel_language == "en"
+                else "Iya, ada yang bisa Pak Camat bantu?"
+            ),
             mention_author=False,
             allowed_mentions=discord.AllowedMentions.none(),
         )
@@ -177,7 +244,11 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
                 f"Konteks percakapan terbaru:\n{context or '[tidak ada konteks sebelumnya]'}"
             )
             response = await _client.chat(
-                _SYSTEM_PROMPT,
+                (
+                    _SYSTEM_PROMPT
+                    if channel_language == "id"
+                    else _SYSTEM_PROMPT + "\\n\\nLANGUAGE REQUIREMENT: Reply entirely in natural, friendly English. Translate the KOTA KITA rules accurately when needed. Do not switch to Indonesian, even if quoted context contains Indonesian."
+                ),
                 user_prompt,
                 max_tokens=600,
                 json_mode=False,
@@ -186,7 +257,11 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
         if len(response) > _MAX_REPLY_LENGTH:
             response = response[:_MAX_REPLY_LENGTH - 1].rsplit(" ", 1)[0] + "…"
         await message.reply(
-            response or "Maaf, Pak Camat belum bisa menyusun jawaban yang tepat. Coba tanyakan lagi, ya.",
+            response or (
+                "Sorry, I couldn't prepare a suitable answer. Please try asking again."
+                if channel_language == "en"
+                else "Maaf, Pak Camat belum bisa menyusun jawaban yang tepat. Coba tanyakan lagi, ya."
+            ),
             mention_author=False,
             allowed_mentions=discord.AllowedMentions.none(),
         )
@@ -195,7 +270,11 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
     except InferenceUnavailable:
         log.exception("[CAMAT RANDOM CHAT] Semua provider AI gagal.")
         await message.reply(
-            "Maaf, layanan AI Pak Camat sedang tidak tersedia. Coba lagi sebentar, ya.",
+            (
+                "Sorry, Pak Camat's AI service is temporarily unavailable. Please try again shortly."
+                if channel_language == "en"
+                else "Maaf, layanan AI Pak Camat sedang tidak tersedia. Coba lagi sebentar, ya."
+            ),
             mention_author=False,
             allowed_mentions=discord.AllowedMentions.none(),
         )
@@ -205,7 +284,11 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
         log.exception("[CAMAT RANDOM CHAT] Terjadi kesalahan saat membuat jawaban.")
         try:
             await message.reply(
-                "Maaf, Pak Camat mengalami kendala saat menyiapkan jawaban.",
+                (
+                    "Sorry, Pak Camat ran into a problem while preparing the answer."
+                    if channel_language == "en"
+                    else "Maaf, Pak Camat mengalami kendala saat menyiapkan jawaban."
+                ),
                 mention_author=False,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
