@@ -29,14 +29,14 @@ _CHANNEL_LANGUAGES = {
 }
 _INDONESIAN_WORDS = frozenset("""
 aku kamu saya anda yang dan di ke dari untuk ini itu apa bagaimana gimana kabar
-selamat pagi siang sore malam makasih terima kasih tolong bantu dong kok kenapa
+halo hallo hai assalamualaikum syalom shalom namaste permisi punten selamat pagi siang sore malam makasih terima kasih tolong bantu dong kok kenapa
 bisa mau tidak gak ga nggak iya ya sudah dengan kalau karena sedang siapa
 dimana kapan mengapa boleh jangan banget bangetnya warga teman semua
 """.split())
 _ENGLISH_WORDS = frozenset("""
 i me my you your we our they them he she it the a an and or but if then
 is am are was were be been do does did can could would should will what
-how when where why who which hello hi hey good morning afternoon evening
+how when where why who which hello hi hey howdy wassup good morning afternoon evening
 night thanks thank please help with this that these those have has had
 """.split())
 _ENGLISH_GREETING_REPLIES = (
@@ -170,7 +170,12 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
     if channel_language is None:
         return False
 
-    detected_language = _detect_message_language(message.content)
+    message_text = re.sub(r"<@!?\\d+>", "", message.content).strip(" \t\\n,:;-")
+    detected_language = (
+        channel_language
+        if not message_text
+        else _detect_message_language(message.content)
+    )
     if detected_language != channel_language:
         return False
 
