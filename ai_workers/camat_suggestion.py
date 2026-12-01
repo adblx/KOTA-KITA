@@ -236,5 +236,4 @@ async def handle_owner_suggestion(
         )
         return True
 
-    await message.add_reaction("✅")
     return True
