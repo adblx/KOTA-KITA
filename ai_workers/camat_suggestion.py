@@ -234,8 +234,39 @@ class SuggestionPanelView(discord.ui.View):
 
 
 async def ensure_suggestion_panel(bot: discord.Client) -> None:
-    """No standalone panel: the add-suggestion button is attached to each suggestion."""
-    return
+    """Remove the old standalone panel and add the button to the latest suggestion."""
+    channel = await _get_text_channel(bot, CAMAT_SUGGESTION_INTAKE_CHANNEL_ID)
+    if channel is None or bot.user is None:
+        return
+
+    latest_suggestion = None
+    try:
+        async for message in channel.history(limit=50):
+            if message.author.id != bot.user.id:
+                continue
+
+            is_old_panel = any(
+                embed.footer and _PANEL_MARKER in embed.footer.text
+                for embed in message.embeds
+            )
+            if is_old_panel:
+                await message.delete()
+                continue
+
+            if any(
+                embed.title == "💡 SARAN WARGA KOTA KITA"
+                for embed in message.embeds
+            ):
+                latest_suggestion = message
+                break
+
+        if latest_suggestion is not None:
+            await latest_suggestion.edit(view=SuggestionPanelView())
+            log.info("[CAMAT SARAN] Tombol Tambah Saran dipasang pada saran terakhir.")
+    except discord.Forbidden:
+        log.error("[CAMAT SARAN] Tidak punya izin mengelola pesan lama di channel saran.")
+    except discord.HTTPException:
+        log.exception("[CAMAT SARAN] Gagal membersihkan panel lama atau memasang tombol.")
 
 
 async def handle_owner_suggestion(
