@@ -199,7 +199,7 @@ async def ensure_suggestion_panel(bot: discord.Client) -> None:
     try:
         async for message in channel.history(limit=50):
             if message.author.id == bot.user.id and any(
-                embed.footer and embed.footer.text == _PANEL_MARKER
+                embed.footer and _PANEL_MARKER in embed.footer.text
                 for embed in message.embeds
             ):
                 return
