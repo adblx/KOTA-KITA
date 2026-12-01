@@ -121,7 +121,7 @@ PERILAKU UMUM:
 
 def _detect_message_language(content: str) -> str | None:
     """Deteksi ringan bahasa pesan tanpa dependensi eksternal."""
-    content = re.sub(r"<@!?\\d+>", "", content.casefold())
+    content = re.sub(r"<@!?\d+>", "", content.casefold())
     words = re.findall(r"[a-z']+", content)
     if not words:
         return None
@@ -170,7 +170,7 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
     if channel_language is None:
         return False
 
-    message_text = re.sub(r"<@!?\\d+>", "", message.content).strip(" \t\\n,:;-")
+    message_text = re.sub(r"<@!?\d+>", "", message.content).strip(" \t\n,:;-")
     detected_language = (
         channel_language
         if not message_text
@@ -252,7 +252,7 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
                 (
                     _SYSTEM_PROMPT
                     if channel_language == "id"
-                    else _SYSTEM_PROMPT + "\\n\\nLANGUAGE REQUIREMENT: Reply entirely in natural, friendly English. Translate the KOTA KITA rules accurately when needed. Do not switch to Indonesian, even if quoted context contains Indonesian."
+                    else _SYSTEM_PROMPT + "\n\nLANGUAGE REQUIREMENT: Reply entirely in natural, friendly English. Translate the KOTA KITA rules accurately when needed. Do not switch to Indonesian, even if quoted context contains Indonesian."
                 ),
                 user_prompt,
                 max_tokens=600,
