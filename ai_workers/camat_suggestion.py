@@ -43,6 +43,7 @@ async def _send_suggestion_message(
     *,
     display_name: str,
     suggestion: str,
+    add_suggestion_button: bool = False,
 ) -> discord.Message | None:
     created_at = datetime.now(ZoneInfo("Asia/Jakarta"))
     timestamp_text = (
@@ -62,6 +63,7 @@ async def _send_suggestion_message(
     try:
         sent = await channel.send(
             embed=embed,
+            view=SuggestionPanelView() if add_suggestion_button else None,
             allowed_mentions=discord.AllowedMentions.none(),
         )
     except discord.HTTPException:
@@ -117,6 +119,7 @@ async def publish_suggestion(
         public_channel,
         display_name=public_name,
         suggestion=clean_suggestion,
+        add_suggestion_button=True,
     )
     if public_message is None:
         return None
@@ -231,62 +234,8 @@ class SuggestionPanelView(discord.ui.View):
 
 
 async def ensure_suggestion_panel(bot: discord.Client) -> None:
-    """Create or update the suggestion panel without duplicating it."""
-    channel = await _get_text_channel(bot, CAMAT_SUGGESTION_INTAKE_CHANNEL_ID)
-    if channel is None:
-        log.warning(
-            "[CAMAT SARAN] Channel intake belum tersedia. Periksa CAMAT_SUGGESTION_INTAKE_CHANNEL_ID."
-        )
-        return
-
-    try:
-        existing_panel = None
-        async for message in channel.history(limit=50):
-            if message.author.id == bot.user.id and any(
-                embed.footer and _PANEL_MARKER in embed.footer.text
-                for embed in message.embeds
-            ):
-                existing_panel = message
-                break
-
-        created_at = datetime.now(ZoneInfo("Asia/Jakarta"))
-        timestamp_text = (
-            f"{created_at.strftime('%d/%m/%Y')} "
-            f"{created_at.hour}:{created_at.strftime('%M')}"
-        )
-        embed = discord.Embed(
-            title="💡 SARAN WARGA KOTA KITA",
-            description=(
-                "Punya saran untuk KOTA KITA?\\n"
-                "Tekan tombol **Tambah Saran** di bawah pesan ini.\\n\\n"
-                "Nama boleh dikosongkan untuk mengirim secara anonim. "
-                "Saran maksimal 500 karakter."
-            ),
-            color=discord.Color.gold(),
-        )
-        embed.add_field(name="Pengirim", value="KOTA KITA", inline=False)
-        embed.set_footer(
-            text=f"KOTA KITA | Kotak Saran • {timestamp_text} | {_PANEL_MARKER}"
-        )
-
-        if existing_panel:
-            await existing_panel.edit(
-                embed=embed,
-                view=SuggestionPanelView(),
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-            log.info("[CAMAT SARAN] Panel kirim saran berhasil diperbarui.")
-        else:
-            await channel.send(
-                embed=embed,
-                view=SuggestionPanelView(),
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-            log.info("[CAMAT SARAN] Panel kirim saran berhasil dipasang.")
-    except discord.Forbidden:
-        log.error("[CAMAT SARAN] Tidak punya izin membaca riwayat atau mengirim pesan di channel intake.")
-    except discord.HTTPException:
-        log.exception("[CAMAT SARAN] Gagal memasang panel kirim saran.")
+    """No standalone panel: the add-suggestion button is attached to each suggestion."""
+    return
 
 
 async def handle_owner_suggestion(
