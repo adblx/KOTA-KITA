@@ -100,7 +100,7 @@ async def _conversation_context(message: discord.Message) -> str:
                 text = "[mengirim lampiran]"
             if not text:
                 continue
-            text = re.sub(r"<@!?\d+>", "@anggota", text)
+        greeting = re.sub(r"<@!?\d+>", "", greeting)
             lines.append(f"{item.author.display_name}: {text[:500]}")
     except (discord.Forbidden, discord.HTTPException):
         log.warning("[CAMAT RANDOM CHAT] Tidak bisa membaca riwayat channel.")
@@ -120,11 +120,11 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
     # Balas sapaan umum tanpa perlu mention Pak Camat.
     if bot_user not in message.mentions:
         greeting = message.content.casefold().strip()
-        greeting = re.sub(r"<@!?\\d+>", "", greeting)
+        greeting = re.sub(r"<@!?\d+>", "", greeting)
         greeting = re.sub(r"[!.,?。！？]+$", "", greeting).strip()
         # Normalisasi huruf berulang: "pagii" -> "pagi", "syalooom" -> "syalom".
-        greeting = re.sub(r"([a-z])\\1+", r"\\1", greeting)
-        greeting = re.sub(r"\\s+", " ", greeting)
+        greeting = re.sub(r"([a-z])\1+", r"\1", greeting)
+        greeting = re.sub(r"\s+", " ", greeting)
         if greeting not in GREETING_TRIGGERS:
             return False
 
