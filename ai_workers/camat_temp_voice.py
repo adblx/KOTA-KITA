@@ -15,7 +15,6 @@ from ai_workers.config import env_int
 
 CREATE_CHANNEL_ID = env_int("CAMAT_TEMP_VOICE_CREATE_CHANNEL_ID", 0, minimum=0)
 TEMP_CATEGORY_ID = env_int("CAMAT_TEMP_VOICE_CATEGORY_ID", 0, minimum=0)
-LEGACY_TEMP_ROOM_PREFIX = "🔊・"
 _GUILD_LOCKS: dict[int, asyncio.Lock] = {}
 
 _CREATE_COOLDOWN_UNTIL = 0.0
@@ -325,21 +324,25 @@ async def on_temp_voice_channel_delete(channel: discord.abc.GuildChannel) -> Non
 async def cleanup_temp_voice_rooms(bot: discord.Client) -> None:
     """Recover registered rooms after restart; never identify rooms by their names."""
     for guild in bot.guilds:
-        # One-time, conservative migration for old rooms that still have the
-        # former prefix and owner overwrite. New logic never depends on names.
+        # Migrate old rooms once using category and owner overwrite. This also
+        # catches rooms whose names were manually changed. Exclude permanent rooms.
         category_id = _temp_room_category_id(guild)
+        protected_ids = {CREATE_CHANNEL_ID}
+        raw_voice_id = os.getenv("CAMAT_VOICE_CHANNEL_ID", "").strip()
+        if raw_voice_id.isdigit():
+            protected_ids.add(int(raw_voice_id))
         if category_id is not None:
             for channel in guild.voice_channels:
                 if (
                     channel.category_id == category_id
-                    and channel.name.startswith(LEGACY_TEMP_ROOM_PREFIX)
+                    and channel.id not in protected_ids
                     and _get_temp_room_owner(guild.id, channel.id) is None
                 ):
                     owner_id = _legacy_room_owner(channel)
                     if owner_id is not None:
                         _register_temp_room(guild.id, channel.id, owner_id)
                         logging.info(
-                            "[TEMP VOICE] Room lama dimigrasikan ke registry ID: %s",
+                            "[TEMP VOICE] Room lama dimigrasikan berdasarkan ID: %s",
                             channel.id,
                         )
 
