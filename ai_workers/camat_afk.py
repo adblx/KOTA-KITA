@@ -7,6 +7,10 @@ from pathlib import Path
 from ai_workers import config
 
 
+_AFK_CACHE: dict[tuple[int, int], str] = {}
+_AFK_CACHE_LOADED = False
+
+
 def _database_path() -> Path:
     path = Path(config.DB_PATH)
     return path if path.is_absolute() else config.PROJECT_ROOT / path
@@ -36,6 +40,20 @@ def _connection():
         connection.close()
 
 
+def _load_afk_cache() -> None:
+    global _AFK_CACHE_LOADED
+    if _AFK_CACHE_LOADED:
+        return
+    with _connection() as connection:
+        rows = connection.execute(
+            "SELECT guild_id, user_id, reason FROM camat_afk"
+        ).fetchall()
+    _AFK_CACHE.update(
+        {(int(guild_id), int(user_id)): reason for guild_id, user_id, reason in rows}
+    )
+    _AFK_CACHE_LOADED = True
+
+
 def _set_afk(guild_id: int, user_id: int, reason: str) -> None:
     with _connection() as connection:
         connection.execute(
@@ -48,24 +66,25 @@ def _set_afk(guild_id: int, user_id: int, reason: str) -> None:
             """,
             (str(guild_id), str(user_id), reason),
         )
+    _AFK_CACHE[(guild_id, user_id)] = reason
 
 
 def _get_afk(guild_id: int, user_id: int) -> str | None:
-    with _connection() as connection:
-        row = connection.execute(
-            "SELECT reason FROM camat_afk WHERE guild_id = ? AND user_id = ?",
-            (str(guild_id), str(user_id)),
-        ).fetchone()
-    return row[0] if row else None
+    _load_afk_cache()
+    return _AFK_CACHE.get((guild_id, user_id))
 
 
 def _clear_afk(guild_id: int, user_id: int) -> bool:
+    _load_afk_cache()
+    if (guild_id, user_id) not in _AFK_CACHE:
+        return False
     with _connection() as connection:
-        cursor = connection.execute(
+        connection.execute(
             "DELETE FROM camat_afk WHERE guild_id = ? AND user_id = ?",
             (str(guild_id), str(user_id)),
         )
-    return cursor.rowcount > 0
+    _AFK_CACHE.pop((guild_id, user_id), None)
+    return True
 
 
 async def handle_afk_message(message, command: str, content: str) -> bool:
