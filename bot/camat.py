@@ -19,6 +19,7 @@ from ai_workers.camat_message import handle_message_command
 from ai_workers.camat_afk import handle_afk_message
 from ai_workers.camat_ghost_ping import on_ghost_ping_message_delete
 from ai_workers.camat_random_chat import handle_mentioned_chat
+from ai_workers.camat_auto_react import handle_auto_react
 import discord
 from discord.ext import commands
 
@@ -308,6 +309,8 @@ async def on_message(message):
         return
     if await handle_find_voice_command(message, command, parts):
         return
+
+    await handle_auto_react(message)
 
     if await handle_mentioned_chat(message):
         return
