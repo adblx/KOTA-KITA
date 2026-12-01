@@ -22,12 +22,25 @@ load_dotenv(BASE_DIR / ".env", override=False)
 def required_id(name: str) -> int:
     value = os.getenv(name, "").strip()
     if not value.isdigit():
-        raise RuntimeError(f"{name} wajib diisi dengan Discord ID angka di .env.")
+        raise RuntimeError(f"{name} wajib diisi dengan satu Discord ID angka di .env.")
     return int(value)
+
+
+def required_ids(name: str) -> tuple[int, ...]:
+    raw_value = os.getenv(name, "").strip()
+    values = [item.strip() for item in raw_value.split(",") if item.strip()]
+    if not values or any(not item.isdigit() for item in values):
+        raise RuntimeError(
+            f"{name} wajib diisi dengan satu atau beberapa Discord ID angka, "
+            "dipisahkan koma di .env."
+        )
+    ids = tuple(dict.fromkeys(int(item) for item in values))
+    return ids
+
 
 VOICE_CHANNEL_ID = required_id("POLISI_VOICE_CHANNEL_ID")
 TEST_CHANNEL_ID = required_id("POLISI_TEST_CHANNEL_ID")
-POLICE_CHANNEL_ID = required_id("POLISI_CHANNEL_ID")
+POLICE_CHANNEL_IDS = required_ids("POLISI_CHANNEL_ID")
 JAIL_CHANNEL_ID = required_id("POLISI_JAIL_CHANNEL_ID")
 ANNOUNCE_CHANNEL_ID = required_id("POLISI_ANNOUNCE_CHANNEL_ID")
 
@@ -333,7 +346,9 @@ async def handle_violation(message, reason, points):
 async def give_punishment(
     member, guild, action, duration, reason, total, channel
 ):
-    police = guild.get_channel(POLICE_CHANNEL_ID)
+    police_channels = [
+        guild.get_channel(channel_id) for channel_id in POLICE_CHANNEL_IDS
+    ]
     announce = guild.get_channel(ANNOUNCE_CHANNEL_ID)
     jail = guild.get_channel(JAIL_CHANNEL_ID)
 
@@ -405,8 +420,9 @@ async def give_punishment(
         elif action == "ban":
             await guild.ban(member, reason=reason)
 
-        if police:
-            await police.send(embed=embed)
+        for police_channel in police_channels:
+            if police_channel:
+                await police_channel.send(embed=embed)
         if announce:
             await announce.send(embed=embed)
 
@@ -427,7 +443,9 @@ async def tes_polisi(ctx):
     if guild is None:
         return
 
-    police = guild.get_channel(POLICE_CHANNEL_ID)
+    police_channels = [
+        guild.get_channel(channel_id) for channel_id in POLICE_CHANNEL_IDS
+    ]
     announce = guild.get_channel(ANNOUNCE_CHANNEL_ID)
     jail = guild.get_channel(JAIL_CHANNEL_ID)
     jail_role = discord.utils.get(
@@ -436,7 +454,10 @@ async def tes_polisi(ctx):
     )
 
     checks = [
-        ("Channel kantor polisi", police is not None),
+        (
+            "Channel kantor polisi",
+            all(channel is not None for channel in police_channels),
+        ),
         ("Channel pengumuman kota", announce is not None),
         ("Channel penjara", jail is not None),
         ("Role 🔒narapidana", jail_role is not None),
