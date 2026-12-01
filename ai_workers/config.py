@@ -114,6 +114,18 @@ class Settings:
         )
 
 
+# Pak Camat chat channels
+CAMAT_INDONESIAN_CHANNEL_ID = env_int(
+    "CAMAT_INDONESIAN_CHANNEL_ID", 0, minimum=0
+)
+CAMAT_ENGLISH_CHANNEL_ID = env_int(
+    "CAMAT_ENGLISH_CHANNEL_ID", 0, minimum=0
+)
+CAMAT_ASK_CHANNEL_ID = env_int(
+    "CAMAT_ASK_CHANNEL_ID", 0, minimum=0
+)
+
+
 # Storage / Drive
 DB_PATH = os.getenv(
     "AI_WORKER_DB_PATH", "data/ai_workers.sqlite3"
