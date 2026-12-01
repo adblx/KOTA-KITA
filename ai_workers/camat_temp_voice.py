@@ -209,7 +209,7 @@ async def _create_temp_voice_room(
             category=category,
             bitrate=joined.bitrate,
             user_limit=0,
-            # Mirror category permissions; keep the owner's management override.
+            # Mirror the category permissions without adding member overwrites.
             overwrites=room_overwrites,
             reason=f"Temporary voice room untuk {member} ({member.id})",
         )
