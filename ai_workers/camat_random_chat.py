@@ -136,16 +136,16 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
     # Balas sapaan umum tanpa perlu mention Pak Camat.
     if bot_user not in message.mentions:
         greeting = message.content.strip().lower()
-        greeting = re.sub(r"[!.,?\\s]+$", "", greeting)
+        greeting = re.sub(r"[!.,?\s]+$", "", greeting)
         is_greeting = bool(
             re.fullmatch(
                 r"(?:"
                 r"h+a+l+o+|h+a+l+l+o+|h+a+i+|h+e+y+|h+i+|h+e+l+o+|h+e+l+l+o+|"
                 r"pagi|siang|sore|malam|"
-                r"selamat\\s+(?:pagi|siang|sore|malam)|"
+                r"selamat\s+(?:pagi|siang|sore|malam)|"
                 r"ass?alamualaikum|"
                 r"permisi"
-                r")(?:\\s+(?:semua|guys|warga|min|pak camat))?",
+                r")(?:\s+(?:semua|guys|warga|min|pak camat))?",
                 greeting,
                 re.IGNORECASE,
             )
