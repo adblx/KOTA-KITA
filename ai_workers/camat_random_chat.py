@@ -100,7 +100,6 @@ async def _conversation_context(message: discord.Message) -> str:
                 text = "[mengirim lampiran]"
             if not text:
                 continue
-        greeting = re.sub(r"<@!?\d+>", "", greeting)
             lines.append(f"{item.author.display_name}: {text[:500]}")
     except (discord.Forbidden, discord.HTTPException):
         log.warning("[CAMAT RANDOM CHAT] Tidak bisa membaca riwayat channel.")
