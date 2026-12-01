@@ -31,13 +31,13 @@ _INDONESIAN_WORDS = frozenset("""
 aku kamu saya anda yang dan di ke dari untuk ini itu apa bagaimana gimana kabar
 halo hallo hai assalamualaikum syalom shalom namaste permisi punten selamat pagi siang sore malam makasih terima kasih tolong bantu dong kok kenapa
 bisa mau tidak gak ga nggak iya ya sudah dengan kalau karena sedang siapa
-dimana kapan mengapa boleh jangan banget bangetnya warga teman semua
+dimana kapan mengapa boleh jangan banget bangetnya warga teman semua enggak
 """.split())
 _ENGLISH_WORDS = frozenset("""
 i me my you your we our they them he she it the a an and or but if then
 is am are was were be been do does did can could would should will what
 how when where why who which hello hi hey howdy wassup good morning afternoon evening
-night thanks thank please help with this that these those have has had
+night thanks thank please help with this that these those have has had yes no not sure okay
 """.split())
 _ENGLISH_GREETING_REPLIES = (
     "Hello, {member}! Great to see you here. 👋",
