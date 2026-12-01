@@ -16,6 +16,15 @@ from ai_workers.camat_temp_voice import (
     handle_temp_voice_command,
 )
 from ai_workers.camat_message import handle_message_command
+from ai_workers.camat_afk import handle_afk_message
+from ai_workers.camat_ghost_ping import on_ghost_ping_message_delete
+from ai_workers.camat_random_chat import handle_mentioned_chat
+from ai_workers.camat_auto_react import handle_auto_react
+from ai_workers.camat_suggestion import (
+    SuggestionPanelView,
+    ensure_suggestion_panel,
+    handle_owner_suggestion,
+)
 import discord
 from discord.ext import commands
 
@@ -70,6 +79,7 @@ class CamatBot(commands.Bot):
 
     async def setup_hook(self):
         self.add_dynamic_items(StreamerButton)
+        self.add_view(SuggestionPanelView())
 
         init_exp_database()
         init_ktp_database()
@@ -120,10 +130,12 @@ bot.add_listener(
 )
 bot.add_listener(on_temp_voice_channel_delete, "on_guild_channel_delete")
 bot.add_listener(on_member_join)
+bot.add_listener(on_ghost_ping_message_delete, "on_message_delete")
 
 
 @bot.event
 async def on_ready():
+    await ensure_suggestion_panel(bot)
     await cleanup_temp_voice_rooms(bot)
     
 
@@ -296,11 +308,23 @@ async def on_message(message):
 
     parts = content.split()
     command = parts[0].lower()
+    if await handle_afk_message(message, command, content):
+        return
     if await handle_temp_voice_command(message, command, parts):
         return
     if await handle_message_command(message, command, content):
         return
     if await handle_find_voice_command(message, command, parts):
+        return
+
+    await handle_auto_react(message)
+
+    # Owner dapat mengirim saran langsung dengan: saran isi pesan.
+    if command == "saran" and message.author.id == OWNER_ID:
+        await handle_owner_suggestion(bot, message, content)
+        return
+
+    if await handle_mentioned_chat(message):
         return
 
     # Owner command untuk membuat role melalui approval.

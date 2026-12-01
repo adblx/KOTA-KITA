@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta, time as datetime_time
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -392,11 +393,16 @@ class MarketingCog(commands.Cog):
     # DATABASE
     # ========================================================
 
+    @contextmanager
     def connect(self):
         con = sqlite3.connect(self.db_path, timeout=15)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA journal_mode=WAL")
-        return con
+        try:
+            with con:
+                yield con
+        finally:
+            con.close()
 
     def _init_schema(self):
         with self.connect() as con:

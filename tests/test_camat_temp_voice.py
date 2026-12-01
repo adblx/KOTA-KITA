@@ -1,186 +1,174 @@
 import asyncio
+from contextlib import closing
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import ai_workers.camat_temp_voice as temp_voice
 
 
 class FakeVoiceChannel:
-    def __init__(self, channel_id, category_id, overwrites=None, members=None, name="Lounge"):
+    def __init__(self, channel_id, guild_id=1, members=None):
         self.id = channel_id
-        self.category_id = category_id
-        self.overwrites = overwrites or {}
+        self.guild = SimpleNamespace(id=guild_id)
         self.members = members or []
-        self.name = name
+        self.delete = AsyncMock()
 
 
 class FakeMember:
-    def __init__(self, member_id):
+    def __init__(self, member_id, guild=None, voice=None):
         self.id = member_id
+        self.bot = False
+        self.guild = guild
+        self.voice = voice
 
 
-def owner_overwrite():
-    owner = FakeMember(12345)
-    return owner, SimpleNamespace(manage_channels=True)
+class TempVoiceRegistryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        database = Path(self.temp_dir.name) / "temp_voice.sqlite3"
+        self.database_patch = patch.object(temp_voice, "_database_path", return_value=database)
+        self.database_patch.start()
+        self.addCleanup(self.database_patch.stop)
+        self.addCleanup(self.temp_dir.cleanup)
+
+        self.voice_patch = patch.object(temp_voice.discord, "VoiceChannel", FakeVoiceChannel)
+        self.member_patch = patch.object(temp_voice.discord, "Member", FakeMember)
+        self.voice_patch.start()
+        self.member_patch.start()
+        self.addCleanup(self.voice_patch.stop)
+        self.addCleanup(self.member_patch.stop)
+
+    def test_existing_registry_rows_are_migrated_as_legacy(self):
+        database = Path(self.temp_dir.name) / "temp_voice.sqlite3"
+        with closing(sqlite3.connect(database)) as connection:
+            with connection:
+                connection.execute(
+                    """
+                    CREATE TABLE camat_temp_voice_rooms (
+                        channel_id TEXT PRIMARY KEY,
+                        guild_id TEXT NOT NULL,
+                        owner_id TEXT NOT NULL,
+                        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    INSERT INTO camat_temp_voice_rooms (channel_id, guild_id, owner_id)
+                    VALUES ('300', '1', '123')
+                    """
+                )
+
+        connection = temp_voice._connect_registry()
+        try:
+            row = connection.execute(
+                "SELECT managed_by FROM camat_temp_voice_rooms WHERE channel_id = '300'"
+            ).fetchone()
+        finally:
+            connection.close()
+
+        self.assertEqual(row, ("legacy",))
+        self.assertEqual(temp_voice._list_temp_rooms(1), [])
+        self.assertIsNone(temp_voice._get_temp_room_owner(1, 300))
+
+    def test_only_registered_bot_v2_channel_ids_are_temporary(self):
+        temp_voice._register_temp_room(1, 300, 123)
+
+        generated = FakeVoiceChannel(300)
+        permanent = FakeVoiceChannel(400)
+        trigger = FakeVoiceChannel(100)
+
+        self.assertTrue(temp_voice._is_temp_room(generated))
+        self.assertFalse(temp_voice._is_temp_room(permanent))
+        self.assertFalse(temp_voice._is_temp_room(trigger))
+        self.assertEqual(temp_voice._room_owner(generated), 123)
+
+    def test_cleanup_deletes_only_empty_bot_v2_rooms(self):
+        temp_voice._register_temp_room(1, 300, 123)
+        temp_voice._register_temp_room(1, 301, 124)
+        with temp_voice._registry_connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO camat_temp_voice_rooms
+                    (channel_id, guild_id, owner_id, managed_by)
+                VALUES ('400', '1', '999', 'legacy')
+                """
+            )
+
+        empty_room = FakeVoiceChannel(300)
+        occupied_room = FakeVoiceChannel(301, members=[object()])
+        permanent_room = FakeVoiceChannel(400)
+        channels = {300: empty_room, 301: occupied_room, 400: permanent_room}
+        guild = SimpleNamespace(
+            id=1,
+            get_channel=lambda channel_id: channels.get(channel_id),
+        )
+        bot = SimpleNamespace(guilds=[guild])
+
+        asyncio.run(temp_voice.cleanup_temp_voice_rooms(bot))
+
+        empty_room.delete.assert_awaited_once()
+        occupied_room.delete.assert_not_awaited()
+        permanent_room.delete.assert_not_awaited()
+        self.assertEqual(temp_voice._list_temp_rooms(1), [301])
+        self.assertIsNone(temp_voice._get_temp_room_owner(1, 400))
+
+    def test_room_commands_reject_unregistered_permanent_channel(self):
+        guild = SimpleNamespace(id=1)
+        permanent = FakeVoiceChannel(400)
+        author = FakeMember(
+            123,
+            guild=guild,
+            voice=SimpleNamespace(channel=permanent),
+        )
+        message = SimpleNamespace(
+            author=author,
+            guild=guild,
+            channel=SimpleNamespace(send=AsyncMock()),
+            content="roomnama Nama Baru",
+        )
+
+        handled = asyncio.run(
+            temp_voice.handle_temp_voice_command(
+                message, "roomnama", ["roomnama", "Nama", "Baru"]
+            )
+        )
+
+        self.assertTrue(handled)
+        message.channel.send.assert_awaited_once_with(
+            "Kamu harus berada di room voice sementara untuk memakai perintah ini."
+        )
 
 
-def test_only_rooms_in_configured_trigger_category_are_temporary(monkeypatch):
-    monkeypatch.setattr(temp_voice.discord, "VoiceChannel", FakeVoiceChannel)
-    monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 100)
-    monkeypatch.setenv("CAMAT_VOICE_CHANNEL_ID", "200")
-    owner, overwrite = owner_overwrite()
+    def test_leaving_room_for_trigger_still_cleans_old_room_during_create_cooldown(self):
+        temp_voice._register_temp_room(1, 300, 123)
+        old_room = FakeVoiceChannel(300)
+        trigger = SimpleNamespace(id=999, name="Create Room")
+        member = FakeMember(123, guild=SimpleNamespace(id=1))
 
-    generated = FakeVoiceChannel(300, 10, {owner: overwrite}, name="🔊・Generated room")
-    permanent_other_category = FakeVoiceChannel(400, 20, {owner: overwrite})
-    permanent_same_category = FakeVoiceChannel(500, 10, {owner: overwrite})
-    permanent_camat_voice = FakeVoiceChannel(200, 10, {owner: overwrite}, name="🔊・Office")
-    trigger = FakeVoiceChannel(100, 10, {owner: overwrite}, name="🔊・Join")
+        with (
+            patch.object(temp_voice, "CREATE_CHANNEL_ID", 999),
+            patch.object(
+                temp_voice,
+                "_CREATE_COOLDOWN_UNTIL",
+                temp_voice.time.monotonic() + 60,
+            ),
+        ):
+            asyncio.run(temp_voice.on_temp_voice_state_update(
+                member,
+                SimpleNamespace(channel=old_room),
+                SimpleNamespace(channel=trigger),
+            ))
 
-    assert temp_voice._is_temp_room(generated, 10)
-    assert not temp_voice._is_temp_room(permanent_other_category, 10)
-    assert not temp_voice._is_temp_room(permanent_same_category, 10)
-    assert not temp_voice._is_temp_room(permanent_camat_voice, 10)
-    assert not temp_voice._is_temp_room(trigger, 10)
-
-
-def test_temp_room_detection_fails_closed_without_trigger_category(monkeypatch):
-    monkeypatch.setattr(temp_voice.discord, "VoiceChannel", FakeVoiceChannel)
-    monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 100)
-    owner, overwrite = owner_overwrite()
-    channel = FakeVoiceChannel(300, 10, {owner: overwrite}, name="🔊・Generated")
-
-    assert not temp_voice._is_temp_room(channel, None)
+        old_room.delete.assert_awaited_once_with(
+            reason="Temporary voice room kosong"
+        )
+        self.assertEqual(temp_voice._list_temp_rooms(1), [])
 
 
-def test_temp_room_detection_disabled_without_trigger_channel(monkeypatch):
-    monkeypatch.setattr(temp_voice.discord, "VoiceChannel", FakeVoiceChannel)
-    monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 0)
-    owner, overwrite = owner_overwrite()
-    channel = FakeVoiceChannel(300, 10, {owner: overwrite})
-
-    assert not temp_voice._is_temp_room(channel, 10)
-
-def test_room_commands_reject_permanent_voice_channel_without_error(monkeypatch):
-    from unittest.mock import AsyncMock
-
-    monkeypatch.setattr(temp_voice.discord, "VoiceChannel", FakeVoiceChannel)
-    monkeypatch.setattr(temp_voice.discord, "Member", FakeMember)
-    monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 100)
-    monkeypatch.setenv("CAMAT_VOICE_CHANNEL_ID", "200")
-    owner = FakeMember(12345)
-    permanent = FakeVoiceChannel(200, 10, {})
-    trigger = FakeVoiceChannel(100, 10, {})
-    guild = type("FakeGuild", (), {
-        "get_channel": lambda self, channel_id: trigger if channel_id == 100 else None,
-    })()
-    message = type("FakeMessage", (), {})()
-    message.author = owner
-    message.author.voice = SimpleNamespace(channel=permanent)
-    message.guild = guild
-    message.reply = AsyncMock()
-
-    handled = asyncio.run(temp_voice.handle_temp_voice_command(
-        message, "roomnama", ["roomnama"]
-    ))
-
-    assert handled is True
-    message.reply.assert_awaited_once()
-
-def test_cleanup_deletes_only_marked_empty_rooms_in_trigger_category(monkeypatch):
-    from unittest.mock import AsyncMock
-
-    monkeypatch.setattr(temp_voice.discord, "VoiceChannel", FakeVoiceChannel)
-    monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 100)
-    monkeypatch.setenv("CAMAT_VOICE_CHANNEL_ID", "200")
-    owner, overwrite = owner_overwrite()
-    trigger = FakeVoiceChannel(100, 10)
-    generated = FakeVoiceChannel(300, 10, {owner: overwrite}, name="🔊・Generated")
-    permanent_same_category = FakeVoiceChannel(400, 10, {owner: overwrite})
-    permanent_camat_voice = FakeVoiceChannel(200, 10, {owner: overwrite}, name="🔊・Office")
-    for channel in (generated, permanent_same_category, permanent_camat_voice):
-        channel.delete = AsyncMock()
-
-    guild = type("FakeGuild", (), {
-        "id": 1,
-        "voice_channels": [trigger, generated, permanent_same_category, permanent_camat_voice],
-        "get_channel": lambda self, channel_id: trigger if channel_id == 100 else None,
-    })()
-    bot = type("FakeBot", (), {"guilds": [guild]})()
-
-    asyncio.run(temp_voice.cleanup_temp_voice_rooms(bot))
-
-    generated.delete.assert_awaited_once()
-    permanent_same_category.delete.assert_not_awaited()
-    permanent_camat_voice.delete.assert_not_awaited()
-
-
-def test_temp_voice_creates_room_and_moves_member_when_permissions_allow(monkeypatch):
-    from unittest.mock import AsyncMock
-
-    monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 100)
-    monkeypatch.setattr(temp_voice, "_CREATE_COOLDOWN_UNTIL", 0.0)
-    monkeypatch.setattr(temp_voice, "_CREATE_RATE_LIMIT_HITS", 0)
-    category = SimpleNamespace(
-        permissions_for=lambda member: SimpleNamespace(manage_channels=True)
-    )
-    trigger = SimpleNamespace(
-        id=100,
-        name="Join to Create",
-        category=category,
-        bitrate=64000,
-        overwrites={},
-        permissions_for=lambda member: SimpleNamespace(move_members=True),
-    )
-    room = SimpleNamespace(id=300)
-    guild = SimpleNamespace(
-        id=42,
-        me=SimpleNamespace(guild_permissions=SimpleNamespace(manage_channels=True)),
-        get_channel=lambda channel_id: trigger if channel_id == 100 else None,
-        create_voice_channel=AsyncMock(return_value=room),
-    )
-    member = FakeMember(123)
-    member.bot = False
-    member.guild = guild
-    member.display_name = "Tester"
-    member.move_to = AsyncMock()
-
-    asyncio.run(temp_voice.on_temp_voice_state_update(
-        member, SimpleNamespace(channel=None), SimpleNamespace(channel=trigger)
-    ))
-
-    guild.create_voice_channel.assert_awaited_once()
-    member.move_to.assert_awaited_once_with(
-        room, reason="Memindahkan pemilik ke room sementara"
-    )
-
-
-def test_temp_voice_creation_stops_before_discord_call_when_permissions_missing(monkeypatch):
-    from unittest.mock import AsyncMock
-
-    monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 100)
-    trigger = type("FakeTrigger", (), {
-        "id": 100,
-        "category": SimpleNamespace(permissions_for=lambda member: SimpleNamespace(manage_channels=False)),
-        "bitrate": 64000,
-        "permissions_for": lambda self, member: SimpleNamespace(
-            manage_channels=False, move_members=True
-        ),
-    })()
-    guild = type("FakeGuild", (), {
-        "id": 42,
-        "me": SimpleNamespace(
-            guild_permissions=SimpleNamespace(manage_channels=False)
-        ),
-        "create_voice_channel": AsyncMock(),
-    })()
-    member = type("FakeMember", (), {
-        "bot": False,
-        "guild": guild,
-        "id": 123,
-        "display_name": "Tester",
-    })()
-    before = SimpleNamespace(channel=None)
-    after = SimpleNamespace(channel=trigger)
-
-    asyncio.run(temp_voice.on_temp_voice_state_update(member, before, after))
-
-    guild.create_voice_channel.assert_not_awaited()
+if __name__ == "__main__":
+    unittest.main()

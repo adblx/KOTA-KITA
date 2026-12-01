@@ -365,10 +365,13 @@ def restore_backup(
 
         for label in databases:
             database = staging / "databases" / f"{label}.sqlite3"
-            with sqlite3.connect(
+            conn = sqlite3.connect(
                 database.resolve().as_uri() + "?mode=ro", uri=True
-            ) as conn:
+            )
+            try:
                 check = conn.execute("PRAGMA integrity_check").fetchone()
+            finally:
+                conn.close()
             if not check or check[0] != "ok":
                 raise RuntimeError(f"Restored database failed integrity check: {label}")
 
