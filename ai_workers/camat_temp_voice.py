@@ -223,8 +223,12 @@ async def on_temp_voice_state_update(
                     category=category,
                     bitrate=joined.bitrate,
                     user_limit=0,
+                    # Copy category permissions so the room starts with
+                    # the same role access without requiring manual Sync Now.
+                    # The owner override is intentionally kept for native room management.
                     overwrites={
-                        member: discord.PermissionOverwrite(manage_channels=True)
+                        **category.overwrites,
+                        member: discord.PermissionOverwrite(manage_channels=True),
                     },
                     reason=f"Temporary voice room untuk {member} ({member.id})",
                 )
@@ -352,6 +356,20 @@ async def cleanup_temp_voice_rooms(bot: discord.Client) -> None:
                 )
 
 
+async def _send_temp_voice_response(
+    message: discord.Message, content: str
+) -> None:
+    try:
+        await message.channel.send(content)
+    except discord.Forbidden:
+        logging.error(
+            "[TEMP VOICE] Tidak bisa mengirim respons. channel_id=%s",
+            message.channel.id,
+        )
+    except discord.HTTPException:
+        logging.exception("[TEMP VOICE] Gagal mengirim respons.")
+
+
 async def handle_temp_voice_command(
     message: discord.Message, command: str, parts: list[str]
 ) -> bool:
@@ -366,50 +384,59 @@ async def handle_temp_voice_command(
     voice_state = message.author.voice
     room = voice_state.channel if voice_state else None
     if not isinstance(room, discord.VoiceChannel) or not _is_temp_room(room):
-        await message.reply(
+        await _send_temp_voice_response(message, 
             "Kamu harus berada di room voice sementara untuk memakai perintah ini."
         )
         return True
 
     if _room_owner(room) != message.author.id:
-        await message.reply("Hanya pemilik room yang bisa mengatur room ini.")
+        await _send_temp_voice_response(message, "Hanya pemilik room yang bisa mengatur room ini.")
         return True
 
     try:
         if command == "roomnama":
             name = message.content.split(maxsplit=1)[1].strip() if len(parts) > 1 else ""
             if not name:
-                await message.reply("Format: `roomnama Nama Room`")
+                await _send_temp_voice_response(message, "Format: `roomnama Nama Room`")
             else:
                 await room.edit(
                     name=name[:100],
                     reason="Pemilik mengganti nama temporary room",
                 )
-                await message.reply(f"Nama room diubah menjadi **{name[:100]}**.")
+                await _send_temp_voice_response(message, f"Nama room diubah menjadi **{name[:100]}**.")
 
         elif command == "roomlimit":
             if len(parts) != 2 or not parts[1].isdigit() or not 0 <= int(parts[1]) <= 99:
-                await message.reply("Format: `roomlimit 0-99` (0 = tanpa batas).")
+                await _send_temp_voice_response(message, "Format: `roomlimit 0-99` (0 = tanpa batas).")
             else:
                 limit = int(parts[1])
                 await room.edit(
                     user_limit=limit,
                     reason="Pemilik mengubah batas anggota room",
                 )
-                await message.reply(
+                await _send_temp_voice_response(message, 
                     f"Batas anggota room diubah menjadi "
                     f"**{'tanpa batas' if limit == 0 else limit}**."
                 )
 
         elif command in ("roomlock", "roomunlock"):
-            overwrite = room.overwrites_for(message.guild.default_role)
-            overwrite.connect = command == "roomunlock"
+            default_role = message.guild.default_role
+            overwrite = room.overwrites_for(default_role)
+            if command == "roomlock":
+                overwrite.connect = False
+            else:
+                category_overwrite = (
+                    room.category.overwrites_for(default_role)
+                    if room.category else discord.PermissionOverwrite()
+                )
+                overwrite.connect = category_overwrite.connect
+
             await room.set_permissions(
-                message.guild.default_role,
+                default_role,
                 overwrite=overwrite,
                 reason="Pemilik mengunci atau membuka temporary room",
             )
-            await message.reply(
+            await _send_temp_voice_response(message, 
                 "Room berhasil **dikunci**."
                 if command == "roomlock"
                 else "Room berhasil **dibuka**."
@@ -418,12 +445,12 @@ async def handle_temp_voice_command(
         elif command == "roomkick":
             target = message.mentions[0] if message.mentions else None
             if target is None or target.voice is None or target.voice.channel.id != room.id:
-                await message.reply(
+                await _send_temp_voice_response(message, 
                     "Format: `roomkick @anggota` "
                     "(anggota harus berada di room yang sama)."
                 )
             elif not room.permissions_for(message.guild.me).move_members:
-                await message.reply(
+                await _send_temp_voice_response(message, 
                     "Pak Camat membutuhkan izin **Move Members** untuk mengeluarkan anggota."
                 )
             else:
@@ -431,14 +458,14 @@ async def handle_temp_voice_command(
                     None,
                     reason=f"Dikeluarkan dari temporary room oleh pemilik {message.author.id}",
                 )
-                await message.reply(f"{target.mention} dikeluarkan dari room.")
+                await _send_temp_voice_response(message, f"{target.mention} dikeluarkan dari room.")
 
     except discord.Forbidden:
-        await message.reply(
+        await _send_temp_voice_response(message, 
             "Pak Camat tidak memiliki izin yang diperlukan untuk mengatur room ini."
         )
     except discord.HTTPException:
         logging.exception("[TEMP VOICE] Gagal menjalankan %s", command)
-        await message.reply("Perintah gagal dijalankan. Periksa log Pak Camat.")
+        await _send_temp_voice_response(message, "Perintah gagal dijalankan. Periksa log Pak Camat.")
 
     return True
