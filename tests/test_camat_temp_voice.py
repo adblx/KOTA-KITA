@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
@@ -42,23 +43,24 @@ class TempVoiceRegistryTests(unittest.TestCase):
 
     def test_existing_registry_rows_are_migrated_as_legacy(self):
         database = Path(self.temp_dir.name) / "temp_voice.sqlite3"
-        with sqlite3.connect(database) as connection:
-            connection.execute(
-                """
-                CREATE TABLE camat_temp_voice_rooms (
-                    channel_id TEXT PRIMARY KEY,
-                    guild_id TEXT NOT NULL,
-                    owner_id TEXT NOT NULL,
-                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        with closing(sqlite3.connect(database)) as connection:
+            with connection:
+                connection.execute(
+                    """
+                    CREATE TABLE camat_temp_voice_rooms (
+                        channel_id TEXT PRIMARY KEY,
+                        guild_id TEXT NOT NULL,
+                        owner_id TEXT NOT NULL,
+                        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
                 )
-                """
-            )
-            connection.execute(
-                """
-                INSERT INTO camat_temp_voice_rooms (channel_id, guild_id, owner_id)
-                VALUES ('300', '1', '123')
-                """
-            )
+                connection.execute(
+                    """
+                    INSERT INTO camat_temp_voice_rooms (channel_id, guild_id, owner_id)
+                    VALUES ('300', '1', '123')
+                    """
+                )
 
         connection = temp_voice._connect_registry()
         try:
