@@ -119,8 +119,12 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
 
     # Balas sapaan umum tanpa perlu mention Pak Camat.
     if bot_user not in message.mentions:
-        greeting = message.content.strip().casefold()
+        greeting = message.content.casefold().strip()
+        greeting = re.sub(r"<@!?\\d+>", "", greeting)
         greeting = re.sub(r"[!.,?。！？]+$", "", greeting).strip()
+        # Normalisasi huruf berulang: "pagii" -> "pagi", "syalooom" -> "syalom".
+        greeting = re.sub(r"([a-z])\\1+", r"\\1", greeting)
+        greeting = re.sub(r"\\s+", " ", greeting)
         if greeting not in GREETING_TRIGGERS:
             return False
 
