@@ -9,6 +9,7 @@ import time
 import discord
 
 from ai_workers.inference import InferenceClient, InferenceUnavailable
+from ai_workers.camat_greeting_data import GREETING_TRIGGERS, GREETING_REPLIES
 
 
 log = logging.getLogger(__name__)
@@ -21,23 +22,6 @@ _GREETING_COOLDOWN_SECONDS = 30
 _last_greeting: dict[tuple[int, int], float] = {}
 _last_greeting_reply: str | None = None
 
-_GREETING_REPLIES = (
-    "Halo, {member}! Hari yang cerah yaa ☀️",
-    "Halooo, {member}! Apa kabar hari ini? 😊",
-    "Hai, {member}! Semoga harimu menyenangkan yaa!",
-    "Halo, {member}! Selamat datang di KOTA KITA 👋",
-    "Wah, {member} datang! Semoga harimu penuh hal baik ✨",
-    "Halo juga, {member}! Lagi santai atau sibuk nih?",
-    "Haii, {member}! Jangan lupa senyum hari ini 😄",
-    "Halo, {member}! Semoga semua urusanmu lancar yaa.",
-    "Pagi/siang/malam, {member}! Senang melihatmu mampir 👋",
-    "Haloo, {member}! Ada cerita seru hari ini?",
-    "Halo, {member}! Yuk ramaikan KOTA KITA dengan obrolan seru!",
-    "Hai, {member}! Semoga mood kamu bagus terus hari ini 🌻",
-    "Halo lagi, {member}! Salam hangat dari Pak Camat 😁",
-    "Yoo, {member}! Semoga harimu asik dan menyenangkan!",
-    "Halo, {member}! Tetap semangat menjalani hari, yaa 💪",
-)
 
 _SYSTEM_PROMPT = """Kamu adalah Pak Camat, asisten warga resmi komunitas Discord KOTA KITA.
 Balas dalam bahasa Indonesia yang natural, santai, ramah, dan relevan. Jangan memanggil anggota dengan nama yang tidak mereka berikan sendiri.
@@ -135,35 +119,9 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
 
     # Balas sapaan umum tanpa perlu mention Pak Camat.
     if bot_user not in message.mentions:
-        greeting = message.content.strip().lower()
-        greeting = re.sub(r"[!.,?]+$", "", greeting).strip()
-        # Variasi huruf berulang diterima: "pagii", "halooo", "malemmm".
-        greeting_patterns = (
-            r"h+a+l+o+",
-            r"h+a+l+l+o+",
-            r"h+e+l+o+",
-            r"h+e+l+l+o+",
-            r"h+a+i+",
-            r"h+i+",
-            r"h+e+y+",
-            r"p+a+g+i+",
-            r"s+i+a+n+g+",
-            r"s+o+r+e+",
-            r"m+a+l+a+m+",
-            r"m+a+l+e+m+",
-            r"s+e+l+a+m+a+t+\s+(?:p+a+g+i+|s+i+a+n+g+|s+o+r+e+|m+a+l+a+m+|m+a+l+e+m+)",
-            r"a+s+s+a+l+a+m+u+a+l+a+i+k+u+m+",
-            r"w+a+a+l+a+i+k+u+m+s+a+l+a+m+",
-            r"s+a+l+a+m+",
-            r"p+e+r+m+i+s+i+",
-            r"a+p+a+\s+k+a+b+a+r+",
-        )
-        greeting_regex = (
-            r"(?:"
-            + "|".join(greeting_patterns)
-            + r")(?:\s+(?:semua|guys|warga|min|pak camat|semuanya))?"
-        )
-        if not re.fullmatch(greeting_regex, greeting, re.IGNORECASE):
+        greeting = message.content.strip().casefold()
+        greeting = re.sub(r"[!.,?。！？]+$", "", greeting).strip()
+        if greeting not in GREETING_TRIGGERS:
             return False
 
         key = (message.guild.id, message.author.id)
@@ -174,7 +132,7 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
 
         global _last_greeting_reply
         available_replies = [
-            reply for reply in _GREETING_REPLIES
+            reply for reply in GREETING_REPLIES
             if reply != _last_greeting_reply
         ]
         selected_reply = random.choice(available_replies or _GREETING_REPLIES)
