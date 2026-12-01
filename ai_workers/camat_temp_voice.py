@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import contextmanager
 import os
 import sqlite3
 import time
@@ -45,9 +46,18 @@ def _connect_registry() -> sqlite3.Connection:
     )
     return connection
 
+@contextmanager
+def _registry_connection():
+    connection = _connect_registry()
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
 
 def _register_temp_room(guild_id: int, channel_id: int, owner_id: int) -> None:
-    with _connect_registry() as connection:
+    with _registry_connection() as connection:
         connection.execute(
             """
             INSERT INTO camat_temp_voice_rooms (channel_id, guild_id, owner_id)
