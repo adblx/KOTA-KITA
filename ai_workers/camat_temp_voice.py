@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import contextmanager
-import os
 import sqlite3
 import time
 from pathlib import Path
@@ -39,10 +38,21 @@ def _connect_registry() -> sqlite3.Connection:
             channel_id TEXT PRIMARY KEY,
             guild_id TEXT NOT NULL,
             owner_id TEXT NOT NULL,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            managed_by TEXT NOT NULL DEFAULT 'legacy'
         )
         """
     )
+    columns = {
+        row[1] for row in connection.execute(
+            "PRAGMA table_info(camat_temp_voice_rooms)"
+        )
+    }
+    if "managed_by" not in columns:
+        connection.execute(
+            "ALTER TABLE camat_temp_voice_rooms "
+            "ADD COLUMN managed_by TEXT NOT NULL DEFAULT 'legacy'"
+        )
     return connection
 
 @contextmanager
@@ -59,11 +69,13 @@ def _register_temp_room(guild_id: int, channel_id: int, owner_id: int) -> None:
     with _registry_connection() as connection:
         connection.execute(
             """
-            INSERT INTO camat_temp_voice_rooms (channel_id, guild_id, owner_id)
-            VALUES (?, ?, ?)
+            INSERT INTO camat_temp_voice_rooms
+                (channel_id, guild_id, owner_id, managed_by)
+            VALUES (?, ?, ?, 'bot_v2')
             ON CONFLICT(channel_id) DO UPDATE SET
                 guild_id = excluded.guild_id,
-                owner_id = excluded.owner_id
+                owner_id = excluded.owner_id,
+                managed_by = 'bot_v2'
             """,
             (str(channel_id), str(guild_id), str(owner_id)),
         )
@@ -74,7 +86,7 @@ def _get_temp_room_owner(guild_id: int, channel_id: int) -> int | None:
         row = connection.execute(
             """
             SELECT owner_id FROM camat_temp_voice_rooms
-            WHERE guild_id = ? AND channel_id = ?
+            WHERE guild_id = ? AND channel_id = ? AND managed_by = 'bot_v2'
             """,
             (str(guild_id), str(channel_id)),
         ).fetchone()
@@ -86,7 +98,7 @@ def _list_temp_rooms(guild_id: int) -> list[int]:
         rows = connection.execute(
             """
             SELECT channel_id FROM camat_temp_voice_rooms
-            WHERE guild_id = ?
+            WHERE guild_id = ? AND managed_by = 'bot_v2'
             """,
             (str(guild_id),),
         ).fetchall()
@@ -124,13 +136,6 @@ def _is_temp_room(channel: discord.abc.GuildChannel) -> bool:
         isinstance(channel, discord.VoiceChannel)
         and _get_temp_room_owner(channel.guild.id, channel.id) is not None
     )
-
-
-def _legacy_room_owner(channel: discord.VoiceChannel) -> int | None:
-    for target, overwrite in channel.overwrites.items():
-        if not isinstance(target, discord.Role) and overwrite.manage_channels is True:
-            return target.id
-    return None
 
 
 def _create_cooldown_remaining() -> int:
@@ -322,30 +327,10 @@ async def on_temp_voice_channel_delete(channel: discord.abc.GuildChannel) -> Non
 
 
 async def cleanup_temp_voice_rooms(bot: discord.Client) -> None:
-    """Recover registered rooms after restart; never identify rooms by their names."""
+    """Recover only rooms explicitly created and registered by this version."""
     for guild in bot.guilds:
-        # Migrate old rooms once using category and owner overwrite. This also
-        # catches rooms whose names were manually changed. Exclude permanent rooms.
-        category_id = _temp_room_category_id(guild)
-        protected_ids = {CREATE_CHANNEL_ID}
-        raw_voice_id = os.getenv("CAMAT_VOICE_CHANNEL_ID", "").strip()
-        if raw_voice_id.isdigit():
-            protected_ids.add(int(raw_voice_id))
-        if category_id is not None:
-            for channel in guild.voice_channels:
-                if (
-                    channel.category_id == category_id
-                    and channel.id not in protected_ids
-                    and _get_temp_room_owner(guild.id, channel.id) is None
-                ):
-                    owner_id = _legacy_room_owner(channel)
-                    if owner_id is not None:
-                        _register_temp_room(guild.id, channel.id, owner_id)
-                        logging.info(
-                            "[TEMP VOICE] Room lama dimigrasikan berdasarkan ID: %s",
-                            channel.id,
-                        )
-
+        # Rows from the old permission-based migration are marked "legacy" and
+        # are deliberately ignored. Never infer ownership from channel permissions.
         for channel_id in _list_temp_rooms(guild.id):
             channel = guild.get_channel(channel_id)
             if not isinstance(channel, discord.VoiceChannel):
