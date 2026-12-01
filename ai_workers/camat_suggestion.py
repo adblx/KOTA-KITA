@@ -44,6 +44,7 @@ async def _send_suggestion_message(
     display_name: str,
     suggestion: str,
     add_suggestion_button: bool = False,
+    enable_feedback: bool = True,
 ) -> discord.Message | None:
     created_at = datetime.now(ZoneInfo("Asia/Jakarta"))
     timestamp_text = (
@@ -70,24 +71,25 @@ async def _send_suggestion_message(
         log.exception("[CAMAT SARAN] Gagal mengirim saran ke channel %s.", channel.id)
         return None
 
-    try:
-        await sent.create_thread(
-            name="Berikan tanggapan",
-            auto_archive_duration=1440,
-        )
-    except discord.Forbidden:
-        log.error(
-            "[CAMAT SARAN] Tidak punya izin membuat thread di channel %s.",
-            channel.id,
-        )
-    except discord.HTTPException:
-        log.exception("[CAMAT SARAN] Gagal membuat thread di channel %s.", channel.id)
-
-    for emoji in ("✅", "❌"):
+    if enable_feedback:
         try:
-            await sent.add_reaction(emoji)
+            await sent.create_thread(
+                name="Berikan tanggapan",
+                auto_archive_duration=1440,
+            )
+        except discord.Forbidden:
+            log.error(
+                "[CAMAT SARAN] Tidak punya izin membuat thread di channel %s.",
+                channel.id,
+            )
         except discord.HTTPException:
-            log.exception("[CAMAT SARAN] Gagal memasang reaksi %s.", emoji)
+            log.exception("[CAMAT SARAN] Gagal membuat thread di channel %s.", channel.id)
+
+        for emoji in ("✅", "❌"):
+            try:
+                await sent.add_reaction(emoji)
+            except discord.HTTPException:
+                log.exception("[CAMAT SARAN] Gagal memasang reaksi %s.", emoji)
 
     return sent
 
@@ -139,6 +141,7 @@ async def publish_suggestion(
                 archive_channel,
                 display_name=real_name,
                 suggestion=clean_suggestion,
+                enable_feedback=False,
             )
             if archive_message is None:
                 log.error(
