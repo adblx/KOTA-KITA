@@ -21,6 +21,7 @@ class FakeVoiceChannel:
 class FakeMember:
     def __init__(self, member_id, guild=None, voice=None):
         self.id = member_id
+        self.bot = False
         self.guild = guild
         self.voice = voice
 
@@ -141,6 +142,32 @@ class TempVoiceRegistryTests(unittest.TestCase):
         message.channel.send.assert_awaited_once_with(
             "Kamu harus berada di room voice sementara untuk memakai perintah ini."
         )
+
+
+    def test_leaving_room_for_trigger_still_cleans_old_room_during_create_cooldown(self):
+        temp_voice._register_temp_room(1, 300, 123)
+        old_room = FakeVoiceChannel(300)
+        trigger = SimpleNamespace(id=999, name="Create Room")
+        member = FakeMember(123, guild=SimpleNamespace(id=1))
+
+        with (
+            patch.object(temp_voice, "CREATE_CHANNEL_ID", 999),
+            patch.object(
+                temp_voice,
+                "_CREATE_COOLDOWN_UNTIL",
+                temp_voice.time.monotonic() + 60,
+            ),
+        ):
+            asyncio.run(temp_voice.on_temp_voice_state_update(
+                member,
+                SimpleNamespace(channel=old_room),
+                SimpleNamespace(channel=trigger),
+            ))
+
+        old_room.delete.assert_awaited_once_with(
+            reason="Temporary voice room kosong"
+        )
+        self.assertEqual(temp_voice._list_temp_rooms(1), [])
 
 
 if __name__ == "__main__":
