@@ -17,6 +17,7 @@ from ai_workers.camat_temp_voice import (
 )
 from ai_workers.camat_message import handle_message_command
 from ai_workers.camat_afk import handle_afk_message
+from ai_workers.camat_ghost_ping import on_ghost_ping_message_delete
 import discord
 from discord.ext import commands
 
@@ -121,6 +122,7 @@ bot.add_listener(
 )
 bot.add_listener(on_temp_voice_channel_delete, "on_guild_channel_delete")
 bot.add_listener(on_member_join)
+bot.add_listener(on_ghost_ping_message_delete, "on_message_delete")
 
 
 @bot.event
