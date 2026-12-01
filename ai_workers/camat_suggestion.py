@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 import discord
 
 from ai_workers.config import (
+    CAMAT_SUGGESTION_CHANNEL_ID,
     CAMAT_SUGGESTION_INTAKE_CHANNEL_ID,
 )
 
@@ -37,36 +38,23 @@ async def _get_text_channel(bot: discord.Client, channel_id: int):
     return channel if isinstance(channel, discord.TextChannel) else None
 
 
-async def publish_suggestion(
-    bot: discord.Client,
+async def _send_suggestion_message(
+    channel: discord.TextChannel,
     *,
-    sender_name: str,
+    display_name: str,
     suggestion: str,
-    anonymous: bool = False,
 ) -> discord.Message | None:
-    """Publish a suggestion and add the two voting reactions."""
-    channel = await _get_text_channel(bot, CAMAT_SUGGESTION_INTAKE_CHANNEL_ID)
-    if channel is None:
-        log.error("[CAMAT SARAN] Channel tujuan belum tersedia atau bukan text channel.")
-        return None
-
-    clean_suggestion = suggestion.strip()
-    if not clean_suggestion or len(clean_suggestion) > 500:
-        return None
-
-    display_name = "Anonim" if anonymous else _safe_name(sender_name)
-
-    embed = discord.Embed(
-        title="💡 SARAN WARGA KOTA KITA",
-        description=clean_suggestion,
-        color=discord.Color.gold(),
-    )
-    embed.add_field(name="Pengirim", value=display_name, inline=False)
     created_at = datetime.now(ZoneInfo("Asia/Jakarta"))
     timestamp_text = (
         f"{created_at.strftime('%d/%m/%Y')} "
         f"{created_at.hour}:{created_at.strftime('%M')}"
     )
+    embed = discord.Embed(
+        title="💡 SARAN WARGA KOTA KITA",
+        description=suggestion,
+        color=discord.Color.gold(),
+    )
+    embed.add_field(name="Pengirim", value=display_name, inline=False)
     embed.set_footer(
         text=f"KOTA KITA | Kotak Saran • {timestamp_text}"
     )
@@ -77,10 +65,9 @@ async def publish_suggestion(
             allowed_mentions=discord.AllowedMentions.none(),
         )
     except discord.HTTPException:
-        log.exception("[CAMAT SARAN] Gagal mengirim saran.")
+        log.exception("[CAMAT SARAN] Gagal mengirim saran ke channel %s.", channel.id)
         return None
 
-    # Setiap saran memiliki thread diskusi sendiri.
     try:
         await sent.create_thread(
             name="Berikan tanggapan",
@@ -88,11 +75,11 @@ async def publish_suggestion(
         )
     except discord.Forbidden:
         log.error(
-            "[CAMAT SARAN] Saran terkirim, tetapi Pak Camat tidak punya "
-            "izin membuat thread di channel tujuan."
+            "[CAMAT SARAN] Tidak punya izin membuat thread di channel %s.",
+            channel.id,
         )
     except discord.HTTPException:
-        log.exception("[CAMAT SARAN] Gagal membuat thread tanggapan.")
+        log.exception("[CAMAT SARAN] Gagal membuat thread di channel %s.", channel.id)
 
     for emoji in ("✅", "❌"):
         try:
@@ -101,6 +88,62 @@ async def publish_suggestion(
             log.exception("[CAMAT SARAN] Gagal memasang reaksi %s.", emoji)
 
     return sent
+
+
+async def publish_suggestion(
+    bot: discord.Client,
+    *,
+    sender_name: str,
+    suggestion: str,
+    anonymous: bool = False,
+) -> discord.Message | None:
+    """Publish publicly; privately record the real sender for anonymous suggestions."""
+    public_channel = await _get_text_channel(
+        bot, CAMAT_SUGGESTION_INTAKE_CHANNEL_ID
+    )
+    if public_channel is None:
+        log.error("[CAMAT SARAN] Channel publik belum tersedia.")
+        return None
+
+    clean_suggestion = suggestion.strip()
+    if not clean_suggestion or len(clean_suggestion) > 500:
+        return None
+
+    real_name = _safe_name(sender_name)
+    public_name = "Anonim" if anonymous else real_name
+
+    # Public channel always follows the sender's anonymity choice.
+    public_message = await _send_suggestion_message(
+        public_channel,
+        display_name=public_name,
+        suggestion=clean_suggestion,
+    )
+    if public_message is None:
+        return None
+
+    # Only anonymous submissions are copied to the private owner/admin archive.
+    if anonymous:
+        archive_channel = await _get_text_channel(
+            bot, CAMAT_SUGGESTION_CHANNEL_ID
+        )
+        if archive_channel is None:
+            log.error(
+                "[CAMAT SARAN] Saran anonim sudah tampil secara publik, "
+                "tetapi channel arsip tidak tersedia."
+            )
+        else:
+            archive_message = await _send_suggestion_message(
+                archive_channel,
+                display_name=real_name,
+                suggestion=clean_suggestion,
+            )
+            if archive_message is None:
+                log.error(
+                    "[CAMAT SARAN] Saran anonim tampil secara publik, "
+                    "tetapi gagal dicatat di channel arsip."
+                )
+
+    return public_message
 
 
 class SuggestionModal(discord.ui.Modal, title="Kirim Saran"):
