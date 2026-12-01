@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -7,7 +8,6 @@ from zoneinfo import ZoneInfo
 import discord
 
 from ai_workers.config import (
-    CAMAT_SUGGESTION_CHANNEL_ID,
     CAMAT_SUGGESTION_INTAKE_CHANNEL_ID,
 )
 
@@ -45,7 +45,7 @@ async def publish_suggestion(
     anonymous: bool = False,
 ) -> discord.Message | None:
     """Publish a suggestion and add the two voting reactions."""
-    channel = await _get_text_channel(bot, CAMAT_SUGGESTION_CHANNEL_ID)
+    channel = await _get_text_channel(bot, CAMAT_SUGGESTION_INTAKE_CHANNEL_ID)
     if channel is None:
         log.error("[CAMAT SARAN] Channel tujuan belum tersedia atau bukan text channel.")
         return None
@@ -136,25 +136,30 @@ class SuggestionModal(discord.ui.Modal, title="Kirim Saran"):
             )
             return
 
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.send_message(
+            "✅ Saran kamu berhasil dikirim. Terima kasih sudah membantu KOTA KITA!",
+            ephemeral=True,
+        )
+        await asyncio.sleep(4)
+        try:
+            await interaction.delete_original_response()
+        except discord.HTTPException:
+            log.debug("[CAMAT SARAN] Pesan konfirmasi sudah tidak tersedia untuk dihapus.")
+
         sent = await publish_suggestion(
             interaction.client,
             sender_name=name or interaction.user.display_name,
             suggestion=suggestion,
             anonymous=not bool(name),
         )
-
         if sent is None:
-            await interaction.followup.send(
-                "❌ Saran gagal dikirim. Coba lagi nanti atau hubungi administrator.",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.followup.send(
-            "✅ Saran kamu berhasil dikirim. Terima kasih sudah membantu KOTA KITA!",
-            ephemeral=True,
-        )
+            try:
+                await interaction.followup.send(
+                    "❌ Saran gagal dipublikasikan. Silakan coba lagi.",
+                    ephemeral=True,
+                )
+            except discord.HTTPException:
+                log.exception("[CAMAT SARAN] Gagal mengirim notifikasi kegagalan.")
 
 
 class SuggestionPanelView(discord.ui.View):
@@ -162,7 +167,7 @@ class SuggestionPanelView(discord.ui.View):
         super().__init__(timeout=None)
 
     @discord.ui.button(
-        label="Kirim Saran",
+        label="Tambah Saran",
         emoji="💡",
         style=discord.ButtonStyle.primary,
         custom_id=_PANEL_CUSTOM_ID,
@@ -199,17 +204,25 @@ async def ensure_suggestion_panel(bot: discord.Client) -> None:
             ):
                 return
 
+        created_at = datetime.now(ZoneInfo("Asia/Jakarta"))
+        timestamp_text = (
+            f"{created_at.strftime('%d/%m/%Y')} "
+            f"{created_at.hour}:{created_at.strftime('%M')}"
+        )
         embed = discord.Embed(
-            title="💡 PUNYA SARAN UNTUK KOTA KITA?",
+            title="💡 SARAN WARGA KOTA KITA",
             description=(
-                "Bantu kami membuat KOTA KITA menjadi lebih baik.\n"
-                "Tekan tombol di bawah untuk mengirim saran.\n\n"
-                "Nama boleh dikosongkan jika ingin mengirim secara anonim. "
+                "Punya saran untuk KOTA KITA?\n"
+                "Tekan tombol **Tambah Saran** di bawah pesan ini.\n\n"
+                "Nama boleh dikosongkan untuk mengirim secara anonim. "
                 "Saran maksimal 500 karakter."
             ),
-            color=discord.Color.blurple(),
+            color=discord.Color.gold(),
         )
-        embed.set_footer(text=_PANEL_MARKER)
+        embed.add_field(name="Pengirim", value="KOTA KITA", inline=False)
+        embed.set_footer(
+            text=f"KOTA KITA | Kotak Saran • {timestamp_text} | {_PANEL_MARKER}"
+        )
 
         await channel.send(
             embed=embed,
