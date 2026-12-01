@@ -217,19 +217,19 @@ async def on_temp_voice_state_update(
                 )
                 return
 
+            room_overwrites = dict(category.overwrites)
+            owner_overwrite = category.overwrites_for(member)
+            owner_overwrite.manage_channels = True
+            room_overwrites[member] = owner_overwrite
+
             try:
                 room = await guild.create_voice_channel(
                     name=f"{member.display_name}'s room"[:100],
                     category=category,
                     bitrate=joined.bitrate,
                     user_limit=0,
-                    # Copy category permissions so the room starts with
-                    # the same role access without requiring manual Sync Now.
-                    # The owner override is intentionally kept for native room management.
-                    overwrites={
-                        **category.overwrites,
-                        member: discord.PermissionOverwrite(manage_channels=True),
-                    },
+                    # Mirror category permissions; keep the owner's management override.
+                    overwrites=room_overwrites,
                     reason=f"Temporary voice room untuk {member} ({member.id})",
                 )
             except discord.Forbidden:
@@ -461,8 +461,14 @@ async def handle_temp_voice_command(
                 await _send_temp_voice_response(message, f"{target.mention} dikeluarkan dari room.")
 
     except discord.Forbidden:
-        await _send_temp_voice_response(message, 
-            "Pak Camat tidak memiliki izin yang diperlukan untuk mengatur room ini."
+        logging.exception(
+            "[TEMP VOICE] Discord menolak perintah %s. room_id=%s",
+            command,
+            room.id,
+        )
+        await _send_temp_voice_response(
+            message,
+            "Pak Camat tidak memiliki izin yang diperlukan untuk mengatur room ini.",
         )
     except discord.HTTPException:
         logging.exception("[TEMP VOICE] Gagal menjalankan %s", command)
