@@ -191,7 +191,6 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
                 if greeting in data["triggers"]
             ),
             None,
-        )
         if greeting_group is None:
             # Normalize stretched words like "pagii" without changing "good"/"hello".
             normalized_greeting = re.sub(r"([a-z])\1+", r"\1", greeting)
