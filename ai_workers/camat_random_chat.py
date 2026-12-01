@@ -9,7 +9,7 @@ import time
 import discord
 
 from ai_workers.inference import InferenceClient, InferenceUnavailable
-from ai_workers.camat_greeting_data import GREETING_TRIGGERS, GREETING_REPLIES
+from ai_workers.camat_greeting_data import GREETING_GROUPS
 
 
 log = logging.getLogger(__name__)
@@ -20,7 +20,7 @@ _HISTORY_LIMIT = 8
 _MAX_REPLY_LENGTH = 1800
 _GREETING_COOLDOWN_SECONDS = 30
 _last_greeting: dict[tuple[int, int], float] = {}
-_last_greeting_reply: str | None = None
+_last_greeting_reply: dict[str, str] = {}
 
 
 _SYSTEM_PROMPT = """Kamu adalah Pak Camat, asisten warga resmi komunitas Discord KOTA KITA.
@@ -125,7 +125,14 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
         # Normalisasi huruf berulang: "pagii" -> "pagi", "syalooom" -> "syalom".
         greeting = re.sub(r"([a-z])\1+", r"\1", greeting)
         greeting = re.sub(r"\s+", " ", greeting)
-        if greeting not in GREETING_TRIGGERS:
+        greeting_group = next(
+            (
+                name for name, data in GREETING_GROUPS.items()
+                if greeting in data["triggers"]
+            ),
+            None,
+        )
+        if greeting_group is None:
             return False
 
         key = (message.guild.id, message.author.id)
@@ -134,13 +141,11 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
             return True
         _last_greeting[key] = now
 
-        global _last_greeting_reply
-        available_replies = [
-            reply for reply in GREETING_REPLIES
-            if reply != _last_greeting_reply
-        ]
-        selected_reply = random.choice(available_replies or GREETING_REPLIES)
-        _last_greeting_reply = selected_reply
+        replies = GREETING_GROUPS[greeting_group]["replies"]
+        previous_reply = _last_greeting_reply.get(greeting_group)
+        available_replies = [reply for reply in replies if reply != previous_reply]
+        selected_reply = random.choice(available_replies or replies)
+        _last_greeting_reply[greeting_group] = selected_reply
         await message.reply(
             selected_reply.format(member=message.author.display_name),
             mention_author=False,
