@@ -151,17 +151,17 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
             r"s+o+r+e+",
             r"m+a+l+a+m+",
             r"m+a+l+e+m+",
-            r"s+e+l+a+m+a+t+\\s+(?:p+a+g+i+|s+i+a+n+g+|s+o+r+e+|m+a+l+a+m+|m+a+l+e+m+)",
+            r"s+e+l+a+m+a+t+\s+(?:p+a+g+i+|s+i+a+n+g+|s+o+r+e+|m+a+l+a+m+|m+a+l+e+m+)",
             r"a+s+s+a+l+a+m+u+a+l+a+i+k+u+m+",
             r"w+a+a+l+a+i+k+u+m+s+a+l+a+m+",
             r"s+a+l+a+m+",
             r"p+e+r+m+i+s+i+",
-            r"a+p+a+\\s+k+a+b+a+r+",
+            r"a+p+a+\s+k+a+b+a+r+",
         )
         greeting_regex = (
             r"(?:"
             + "|".join(greeting_patterns)
-            + r")(?:\\s+(?:semua|guys|warga|min|pak camat|semuanya))?"
+            + r")(?:\s+(?:semua|guys|warga|min|pak camat|semuanya))?"
         )
         if not re.fullmatch(greeting_regex, greeting, re.IGNORECASE):
             return False
