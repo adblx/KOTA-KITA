@@ -55,6 +55,7 @@ def _connect_registry() -> sqlite3.Connection:
         )
     return connection
 
+
 @contextmanager
 def _registry_connection():
     connection = _connect_registry()
@@ -119,16 +120,6 @@ def _guild_lock(guild_id: int) -> asyncio.Lock:
 
 def _room_owner(channel: discord.VoiceChannel) -> int | None:
     return _get_temp_room_owner(channel.guild.id, channel.id)
-
-
-def _temp_room_category_id(guild: discord.Guild) -> int | None:
-    if TEMP_CATEGORY_ID:
-        category = guild.get_channel(TEMP_CATEGORY_ID)
-        return category.id if isinstance(category, discord.CategoryChannel) else None
-    if not CREATE_CHANNEL_ID:
-        return None
-    trigger = guild.get_channel(CREATE_CHANNEL_ID)
-    return trigger.category_id if isinstance(trigger, discord.VoiceChannel) else None
 
 
 def _is_temp_room(channel: discord.abc.GuildChannel) -> bool:
