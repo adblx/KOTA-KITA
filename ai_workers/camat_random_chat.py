@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import re
 import time
 
@@ -16,6 +17,26 @@ _last_reply: dict[tuple[int, int], float] = {}
 _CHANNEL_COOLDOWN_SECONDS = 5
 _HISTORY_LIMIT = 8
 _MAX_REPLY_LENGTH = 1800
+_GREETING_COOLDOWN_SECONDS = 30
+_last_greeting: dict[tuple[int, int], float] = {}
+
+_GREETING_REPLIES = (
+    "Halo, {member}! Hari yang cerah yaa ☀️",
+    "Halooo, {member}! Apa kabar hari ini? 😊",
+    "Hai, {member}! Semoga harimu menyenangkan yaa!",
+    "Halo, {member}! Selamat datang di KOTA KITA 👋",
+    "Wah, {member} datang! Semoga harimu penuh hal baik ✨",
+    "Halo juga, {member}! Lagi santai atau sibuk nih?",
+    "Haii, {member}! Jangan lupa senyum hari ini 😄",
+    "Halo, {member}! Semoga semua urusanmu lancar yaa.",
+    "Pagi/siang/malam, {member}! Senang melihatmu mampir 👋",
+    "Haloo, {member}! Ada cerita seru hari ini?",
+    "Halo, {member}! Yuk ramaikan KOTA KITA dengan obrolan seru!",
+    "Hai, {member}! Semoga mood kamu bagus terus hari ini 🌻",
+    "Halo lagi, {member}! Salam hangat dari Pak Camat 😁",
+    "Yoo, {member}! Semoga harimu asik dan menyenangkan!",
+    "Halo, {member}! Tetap semangat menjalani hari, yaa 💪",
+)
 
 _SYSTEM_PROMPT = """Kamu adalah Pak Camat, asisten warga resmi komunitas Discord KOTA KITA.
 Balas dalam bahasa Indonesia yang natural, santai, ramah, dan relevan. Jangan memanggil anggota dengan nama yang tidak mereka berikan sendiri.
@@ -108,7 +129,26 @@ async def handle_mentioned_chat(message: discord.Message) -> bool:
         return False
 
     bot_user = message.guild.me
-    if bot_user is None or bot_user not in message.mentions:
+    if bot_user is None:
+        return False
+
+    # Sapaan "halo" dibalas tanpa perlu mention Pak Camat.
+    if bot_user not in message.mentions:
+        if re.fullmatch(r"halo[!.?, ]*", message.content.strip(), re.IGNORECASE):
+            key = (message.guild.id, message.author.id)
+            now = time.monotonic()
+            if now - _last_greeting.get(key, 0.0) < _GREETING_COOLDOWN_SECONDS:
+                return True
+            _last_greeting[key] = now
+            reply = random.choice(_GREETING_REPLIES).format(
+                member=message.author.display_name
+            )
+            await message.reply(
+                reply,
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return True
         return False
 
     prompt = _clean_bot_mention(message.content, bot_user.id)
