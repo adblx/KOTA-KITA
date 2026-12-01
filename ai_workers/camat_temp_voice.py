@@ -184,22 +184,24 @@ async def _create_temp_voice_room(
     trigger_permissions = joined.permissions_for(bot_member)
     missing = []
     if not category_permissions.manage_channels:
-        missing.append("manage_channels (kategori trigger)")
-    if not category_permissions.manage_roles:
-        missing.append("manage_roles (permission overwrite pemilik)")
+        missing.append("manage_channels (kategori tujuan)")
     if not trigger_permissions.move_members:
         missing.append("move_members (channel trigger)")
     if missing:
         logging.error(
-            "[TEMP VOICE] Izin bot belum cukup: %s. Room tidak dibuat.",
+            "[TEMP VOICE] Izin efektif bot belum cukup: %s; "
+            "guild_permissions=%s; category_id=%s; trigger_id=%s.",
             ", ".join(missing),
+            bot_member.guild_permissions.value,
+            category.id,
+            joined.id,
         )
         return
 
+    # Copy category overwrites only. Room ownership is tracked by the database;
+    # the bot handles owner commands, so a member-specific Manage Channels
+    # overwrite is unnecessary and can cause Discord to reject channel creation.
     room_overwrites = dict(category.overwrites)
-    owner_overwrite = category.overwrites_for(member)
-    owner_overwrite.manage_channels = True
-    room_overwrites[member] = owner_overwrite
 
     try:
         room = await guild.create_voice_channel(
@@ -211,11 +213,18 @@ async def _create_temp_voice_room(
             overwrites=room_overwrites,
             reason=f"Temporary voice room untuk {member} ({member.id})",
         )
-    except discord.Forbidden:
+    except discord.Forbidden as error:
         logging.exception(
-            "[TEMP VOICE] Discord menolak pembuatan room. "
-            "guild=%s category=%s trigger=%s member=%s",
-            guild.id, category.id, joined.id, member.id,
+            "[TEMP VOICE] Discord menolak pembuatan room: code=%s status=%s "
+            "guild=%s bot=%s guild_permissions=%s category=%s trigger=%s member=%s",
+            getattr(error, "code", "unknown"),
+            getattr(error, "status", "unknown"),
+            guild.id,
+            bot_member.id,
+            bot_member.guild_permissions.value,
+            category.id,
+            joined.id,
+            member.id,
         )
         return
     except discord.HTTPException as error:
