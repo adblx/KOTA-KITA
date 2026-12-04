@@ -110,8 +110,9 @@ class MissingHealthchecksTests(unittest.IsolatedAsyncioTestCase):
 
 class HealthcheckHeartbeatTests(unittest.TestCase):
     def test_ping_url_uses_the_named_bot_setting(self):
-        with patch.dict(os.environ, {"HEALTHCHECKS_PING_POLISI_URL": "https://hc-ping.com/test"}):
+        with patch.dict(os.environ, {"HEALTHCHECKS_PING_POLISI_URL": "https://hc-ping.com/test", "HEALTHCHECKS_PING_KOTAFM_URL": "https://hc-ping.com/kotafm"}):
             self.assertEqual(ping_url_for("Pak Polisi"), "https://hc-ping.com/test")
+            self.assertEqual(ping_url_for("KOTA FM"), "https://hc-ping.com/kotafm")
             self.assertEqual(ping_url_for("Pak Camat"), "")
 
     def test_heartbeat_interval_is_bounded(self):
