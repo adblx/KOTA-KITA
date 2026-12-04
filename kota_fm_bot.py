@@ -32,7 +32,6 @@ STATIONS = (
 )
 STATION_BY_KEY = {station.key: station for station in STATIONS}
 SESSIONS: dict[int, dict[str, object]] = {}
-COMMANDS_SYNCED = False
 TOKEN = os.getenv("KOTA_FM_TOKEN", "").strip()
 RADIO_VOICE_CHANNEL_ID = 1578255816929312859
 IDLE_LEAVE_SECONDS = 60
@@ -239,6 +238,17 @@ async def send_radio_panel(guild: discord.Guild):
             pass
         except discord.HTTPException:
             log.exception("Could not remove previous KOTA FM panel")
+    # Also remove an orphaned panel left behind by a process restart.
+    try:
+        async for old in channel.history(limit=50):
+            if (
+                old.author.id == bot.user.id
+                and old.embeds
+                and old.embeds[0].title == "📻 KOTA FM"
+            ):
+                await old.delete()
+    except discord.HTTPException:
+        log.exception("Could not clean up an orphaned KOTA FM panel")
     message = await channel.send(embed=make_embed(guild.id), view=RadioPanel())
     session_for(guild.id)["panel_message"] = message
 
@@ -402,14 +412,7 @@ async def shutdown() -> None:
 
 @bot.event
 async def on_ready():
-    global COMMANDS_SYNCED
-    if not COMMANDS_SYNCED:
-        try:
-            await bot.tree.sync()
-            COMMANDS_SYNCED = True
-            log.info("KOTA FM ready as %s; slash commands synced", bot.user)
-        except Exception:
-            log.exception("Failed to sync slash commands")
+    log.info("KOTA FM ready as %s", bot.user)
     await restore_radio_presence()
 
 
