@@ -20,9 +20,13 @@ The five Discord bots run under independent supervisors in one Python process. A
 
 ## Telegram Monitor (same Wispbyte application)
 
-Telegram Monitor runs as an independently supervised asyncio task inside `main.py`; it does not replace or block the four Discord bot supervisors. Keep the Telegram settings in the same private `.env`. The main runtime requirements already include `aiohttp` and `python-dotenv`.
+Telegram Monitor runs as an independently supervised asyncio task inside `main.py`; it does not replace or block the five Discord bot supervisors. Keep the Telegram settings in the same private `.env`. The main runtime requirements already include `aiohttp` and `python-dotenv`.
 
 The monitor is independently supervised: if required environment values are missing or its runtime fails, it logs the reason and retries configuration/startup every 30 seconds. The five Discord bots continue running independently. Do not set Wispbyte `PY_FILE` to `telegram_monitor.py`; keep the startup command `python main.py`.
+
+## KOTA FM
+
+KOTA FM is the fifth supervised Discord bot in the same Wispbyte process. It has its own token and module, supports the target voice channel radio workflow, and is restarted independently by the existing supervisor. See [KOTA_FM_SETUP.md](KOTA_FM_SETUP.md) for the voice-channel behavior, required permissions, stream URL configuration, and isolated test mode.
 
 ## Telegram Monitor (standalone)
 
@@ -41,8 +45,9 @@ Required environment values:
 - `HEALTHCHECKS_PING_CAMAT_URL`
 - `HEALTHCHECKS_PING_MANAGER_URL`
 - `HEALTHCHECKS_PING_MARKETING_URL`
+- `HEALTHCHECKS_PING_KOTAFM_URL`
 
-Create four separate Healthchecks.io checks named Pak Polisi, Pak Camat, AI Manager, and AI Marketing. Set each check to expect a ping every 60 seconds with a 120-second grace period, then put each Ping URL into its matching variable. The check names can be overridden with the HEALTHCHECKS_CHECK_NAME_* variables. Use a read-only Healthchecks API key; the monitor matches checks by name so it does not need read-write API access. Keep the Ping URLs, API key, and Telegram token private; do not paste them into chat or commit them to Git.
+Create five separate Healthchecks.io checks named Pak Polisi, Pak Camat, AI Manager, AI Marketing, and KOTA FM. Set each check to expect a ping every 60 seconds with a 120-second grace period, then put each Ping URL into its matching variable. The check names can be overridden with the HEALTHCHECKS_CHECK_NAME_* variables. Use a read-only Healthchecks API key; the monitor matches checks by name so it does not need read-write API access. Keep the Ping URLs, API key, and Telegram token private; do not paste them into chat or commit them to Git.
 
 The Discord supervisor sends a heartbeat only while the corresponding bot is ready. The Telegram Monitor task reads check status from the Healthchecks.io API and sends DOWN/RECOVERED alerts to the configured chat. Owner commands are restricted to the configured Owner ID and chat:
 - `/status`
