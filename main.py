@@ -43,6 +43,24 @@ BOT_TEST_NAMES = {
     "kotafm": "KOTA FM",
 }
 
+
+def select_bot_labels(test_mode: bool, test_bots: set[str]) -> tuple[str, ...]:
+    labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing", "KOTA FM")
+    if not test_mode or "all" in test_bots:
+        return labels
+    unknown_bots = test_bots - BOT_TEST_NAMES.keys()
+    if unknown_bots:
+        logging.error(
+            "TEST_BOTS berisi nama tidak dikenal: %s. Tidak ada bot Discord yang akan login.",
+            ", ".join(sorted(unknown_bots)),
+        )
+        return ()
+    return tuple(
+        BOT_TEST_NAMES[name]
+        for name in ("polisi", "camat", "manager", "marketing", "kotafm")
+        if name in test_bots
+    )
+
 def retry_delay(attempt: int) -> int:
     """Exponential retry delay capped at five minutes."""
     return min(5 * (2 ** min(max(0, attempt), 6)), 300)
@@ -434,35 +452,12 @@ async def supervise_telegram_monitor() -> None:
 
 async def main() -> None:
     await asyncio.to_thread(prepare_primary_database)
-    labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing", "KOTA FM")
-    shutdown_event = asyncio.Event()
-    tasks = []
+    selected_labels = select_bot_labels(TEST_MODE, TEST_BOTS)
     if TEST_MODE:
-        if "all" in TEST_BOTS:
-            selected_labels = labels
-        else:
-            unknown_bots = TEST_BOTS - BOT_TEST_NAMES.keys()
-            if unknown_bots:
-                logging.error(
-                    "TEST_BOTS berisi nama tidak dikenal: %s. "
-                    "Tidak ada bot Discord yang akan login.",
-                    ", ".join(sorted(unknown_bots)),
-                )
-                selected_labels = ()
-            else:
-                selected_labels = tuple(
-                    BOT_TEST_NAMES[name]
-                    for name in ("polisi", "camat", "manager", "marketing", "kotafm")
-                    if name in TEST_BOTS
-                )
-
         logging.warning(
-            "TEST_MODE aktif: bot Discord yang dijalankan: %s. "
-            "Bot lain tidak akan login.",
+            "TEST_MODE aktif: bot Discord yang dijalankan: %s. Bot lain tidak akan login.",
             ", ".join(selected_labels) if selected_labels else "tidak ada",
         )
-    else:
-        selected_labels = labels
 
     tasks = [
         asyncio.create_task(
