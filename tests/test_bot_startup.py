@@ -10,13 +10,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BotStartupSmokeTests(unittest.TestCase):
+    def test_kotafm_can_be_selected_without_other_discord_bots(self):
+        import main
+        self.assertEqual(main.select_bot_labels(True, {"kotafm"}), ("KOTA FM",))
+        self.assertEqual(len(main.select_bot_labels(False, set())), 5)
+
     def test_all_four_bots_import_and_complete_setup_without_discord_login(self):
         script = r"""
 import asyncio
 import main
 
 async def run():
-    labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
+    labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing", "KOTA FM")
     clients = {}
     modules = {}
     try:
@@ -68,6 +73,7 @@ asyncio.run(run())
                 "CAMAT_TOKEN": "dummy-camat-token",
                 "MANAGER_DISCORD_BOT_TOKEN": "dummy-manager-token",
                 "MARKETING_DISCORD_BOT_TOKEN": "dummy-marketing-token",
+                "KOTA_FM_TOKEN": "dummy-kotafm-token",
                 "DISCORD_OWNER_ID": "123456789",
                 "APPROVAL_CHANNEL_ID": "123456789",
                 "AI_WORKER_DB_PATH": str(root / "ai_workers.sqlite3"),
@@ -100,6 +106,7 @@ asyncio.run(run())
                 "HEALTHCHECKS_PING_CAMAT_URL": "",
                 "HEALTHCHECKS_PING_MANAGER_URL": "",
                 "HEALTHCHECKS_PING_MARKETING_URL": "",
+                "HEALTHCHECKS_PING_KOTAFM_URL": "",
             })
             result = subprocess.run(
                 [sys.executable, "-c", script],
