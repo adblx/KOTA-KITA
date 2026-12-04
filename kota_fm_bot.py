@@ -34,6 +34,7 @@ STATIONS = (
 STATION_BY_KEY = {station.key: station for station in STATIONS}
 SESSIONS: dict[int, dict[str, object]] = {}
 COMMANDS_SYNCED = False
+TOKEN = os.getenv("KOTA_FM_TOKEN", "").strip()
 RADIO_VOICE_CHANNEL_ID = 1578255816929312859
 IDLE_LEAVE_SECONDS = 60
 REJOIN_COOLDOWN_SECONDS = 120
@@ -213,6 +214,9 @@ class RadioPanel(discord.ui.View):
         self.add_item(RadioControlButton("stop", "Stop Radio", "⏹️", discord.ButtonStyle.danger))
 
 
+# Register persistent controls when imported by the shared bot supervisor.
+bot.add_view(RadioPanel())
+
 
 def guild_lock(guild_id: int):
     import asyncio
@@ -368,8 +372,6 @@ async def on_ready():
 
 if __name__ == "__main__":
     assert len(STATIONS) == 4 and len(STATION_BY_KEY) == 4
-    token = os.getenv("KOTA_FM_TOKEN", "").strip()
-    if not token:
+    if not TOKEN:
         raise SystemExit("KOTA_FM_TOKEN belum diisi di environment hosting.")
-    bot.add_view(RadioPanel())
-    bot.run(token)
+    bot.run(TOKEN)
