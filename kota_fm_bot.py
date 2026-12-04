@@ -38,6 +38,7 @@ RADIO_VOICE_CHANNEL_ID = 1578255816929312859
 IDLE_LEAVE_SECONDS = 60
 REJOIN_COOLDOWN_SECONDS = 120
 IDLE_TASKS = {}
+COOLDOWN_TASKS = {}
 COOLDOWN_UNTIL = {}
 GUILD_LOCKS = {}
 
@@ -253,6 +254,24 @@ async def delete_radio_panel(guild_id: int):
         SESSIONS[guild_id]["station"] = None
 
 
+async def join_after_cooldown(guild: discord.Guild, delay: float):
+    import asyncio
+    await asyncio.sleep(delay)
+    async with guild_lock(guild.id):
+        channel = bot.get_channel(RADIO_VOICE_CHANNEL_ID)
+        if not isinstance(channel, discord.VoiceChannel) or not human_members(channel):
+            return
+        voice_client = guild.voice_client
+        if voice_client is not None and voice_client.is_connected():
+            return
+        try:
+            await channel.connect()
+            await send_radio_panel(guild)
+            log.info("KOTA FM auto-connected after cooldown in guild %s", guild.id)
+        except (discord.ClientException, discord.HTTPException, OSError):
+            log.exception("KOTA FM failed to reconnect after cooldown in guild %s", guild.id)
+
+
 async def leave_when_empty(guild: discord.Guild):
     import asyncio
     await asyncio.sleep(IDLE_LEAVE_SECONDS)
@@ -310,9 +329,13 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
                 remaining = max(1, int(cooldown - now + 0.999))
                 minutes, seconds = divmod(remaining, 60)
                 await channel.send(
-                    "📻 KOTA FM sedang cooldown. Coba lagi dalam **"
-                    + str(minutes).zfill(2) + ":" + str(seconds).zfill(2) + "**."
+                    "📻 KOTA FM sedang cooldown. Tunggu **"
+                    + str(minutes).zfill(2) + ":" + str(seconds).zfill(2)
+                    + "** lagi. Bot akan masuk otomatis jika masih ada member di sini."
                 )
+                pending_cooldown = COOLDOWN_TASKS.get(guild.id)
+                if pending_cooldown is None or pending_cooldown.done():
+                    COOLDOWN_TASKS[guild.id] = asyncio.create_task(join_after_cooldown(guild, cooldown - now))
                 return
 
             try:
