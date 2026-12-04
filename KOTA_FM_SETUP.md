@@ -13,9 +13,10 @@ KOTA FM berjalan sebagai bot kelima di dalam service Wispbyte KOTA KITA. Kode, t
 
 ## Izin Discord
 
-Bot membutuhkan scope `bot` dan `applications.commands`, dengan permission:
+Bot membutuhkan scope `bot`, dengan permission:
 - View Channels
 - Send Messages (termasuk izin mengirim pesan di Voice Channel)
+- Read Message History (untuk membersihkan panel lama setelah restart)
 - Embed Links
 - Connect
 - Speak
