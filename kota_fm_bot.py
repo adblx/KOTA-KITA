@@ -33,6 +33,7 @@ STATIONS = (
 )
 STATION_BY_KEY = {station.key: station for station in STATIONS}
 SESSIONS: dict[int, dict[str, object]] = {}
+COMMANDS_SYNCED = False
 
 intents = discord.Intents.default()
 bot = commands.Bot(command_prefix="!", intents=intents)
@@ -237,8 +238,12 @@ async def radio(interaction: discord.Interaction):
 
 @bot.event
 async def on_ready():
+    global COMMANDS_SYNCED
+    if COMMANDS_SYNCED:
+        return
     try:
         await bot.tree.sync()
+        COMMANDS_SYNCED = True
         log.info("KOTA FM ready as %s; slash commands synced", bot.user)
     except Exception:
         log.exception("Failed to sync slash commands")
