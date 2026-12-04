@@ -357,17 +357,61 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
                 IDLE_TASKS[guild.id] = asyncio.create_task(leave_when_empty(guild))
 
 
+async def restore_radio_presence() -> None:
+    """Rejoin the target voice channel after a process or gateway reconnect."""
+    for guild in bot.guilds:
+        channel = bot.get_channel(RADIO_VOICE_CHANNEL_ID)
+        if not isinstance(channel, discord.VoiceChannel) or not human_members(channel):
+            continue
+        async with guild_lock(guild.id):
+            voice_client = guild.voice_client
+            if voice_client is not None and voice_client.is_connected():
+                continue
+            try:
+                await channel.connect()
+                await send_radio_panel(guild)
+                log.info("KOTA FM restored voice presence in guild %s", guild.id)
+            except (discord.ClientException, discord.HTTPException, OSError):
+                log.exception("KOTA FM could not restore voice presence in guild %s", guild.id)
+
+
+async def shutdown() -> None:
+    """Stop radio audio, disconnect voice, and cancel timers before supervisor restart."""
+    import asyncio
+
+    tasks = [*IDLE_TASKS.values(), *COOLDOWN_TASKS.values()]
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    IDLE_TASKS.clear()
+    COOLDOWN_TASKS.clear()
+
+    for guild in bot.guilds:
+        voice_client = guild.voice_client
+        if voice_client is None:
+            continue
+        if voice_client.is_playing() or voice_client.is_paused():
+            voice_client.stop()
+        if voice_client.is_connected():
+            try:
+                await voice_client.disconnect(force=True)
+            except (discord.ClientException, discord.HTTPException):
+                log.exception("KOTA FM voice shutdown failed in guild %s", guild.id)
+
+
 @bot.event
 async def on_ready():
     global COMMANDS_SYNCED
-    if COMMANDS_SYNCED:
-        return
-    try:
-        await bot.tree.sync()
-        COMMANDS_SYNCED = True
-        log.info("KOTA FM ready as %s; slash commands synced", bot.user)
-    except Exception:
-        log.exception("Failed to sync slash commands")
+    if not COMMANDS_SYNCED:
+        try:
+            await bot.tree.sync()
+            COMMANDS_SYNCED = True
+            log.info("KOTA FM ready as %s; slash commands synced", bot.user)
+        except Exception:
+            log.exception("Failed to sync slash commands")
+    await restore_radio_presence()
 
 
 if __name__ == "__main__":
