@@ -15,22 +15,26 @@ Bot radio Discord mandiri. Tidak diimpor oleh `main.py` dan tidak mengubah lifec
 
 Bot membutuhkan scope `bot` dan `applications.commands`, dengan permission:
 - View Channels
-- Send Messages
+- Send Messages (termasuk izin mengirim pesan di Voice Channel)
 - Embed Links
 - Connect
 - Speak
 
 ## Cara menggunakan
 
-1. Masuk ke Voice Channel.
-2. Jalankan `/radio` di channel teks.
-3. Tekan tombol saluran.
-4. Gunakan Pause, Resume, Vol −, Vol +, atau Stop & Leave.
+1. Member masuk ke Voice Channel khusus dengan ID `1578255816929312859`.
+2. KOTA FM otomatis masuk dan mengirim panel ke chat bawaan Voice Channel tersebut.
+3. Pilih saluran melalui tombol panel.
+4. Gunakan Pause, Resume, Vol −, Vol +, atau Stop Radio.
+5. Saat semua member keluar, KOTA FM menunggu 60 detik. Jika tetap kosong, bot keluar dan panel dihapus.
+6. Setelah keluar, bot cooldown selama 2 menit. Jika ada member masuk saat cooldown, bot mengirim sisa waktu tunggu di chat Voice Channel dan masuk otomatis setelah cooldown berakhir jika masih ada member di sana.
+
+Bot hanya akan masuk ke Voice Channel dengan ID tersebut. Tidak diperlukan ID channel teks terpisah.
 
 ## Batasan MVP
 
 - Satu koneksi radio aktif per server Discord; semua pendengar di server itu mendengar saluran yang sama.
 - KOTA HITS, KOTA INDONESIA, dan KOTA NOSTALGIA belum diaktifkan sampai URL streaming dan izin relay dikonfirmasi.
-- Tombol panel tetap terdaftar setelah restart, tetapi koneksi Voice Channel tidak otomatis dipulihkan. Jalankan `/radio` lagi.
+- Timer idle dan cooldown disimpan di memori proses. Jika bot restart, timer yang sedang berjalan akan dimulai ulang dari kondisi awal.
 - FFmpeg harus tersedia di hosting. PyNaCl sudah tercantum di requirements proyek.
 - URL stream harus berupa endpoint audio langsung, bukan halaman web pemutar radio.
