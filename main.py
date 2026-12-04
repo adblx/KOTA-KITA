@@ -459,6 +459,7 @@ async def main() -> None:
             ", ".join(selected_labels) if selected_labels else "tidak ada",
         )
 
+    shutdown_event = asyncio.Event()
     tasks = [
         asyncio.create_task(
             guarded_supervisor(label, shutdown_event),
