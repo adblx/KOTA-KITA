@@ -22,6 +22,7 @@ class ExampleEnvironmentSecurityTests(unittest.TestCase):
             "CAMAT_TOKEN",
             "MANAGER_DISCORD_BOT_TOKEN",
             "MARKETING_DISCORD_BOT_TOKEN",
+            "KOTA_FM_TOKEN",
             "INFERENCE_API_KEY",
             "AI_BACKUP_ENCRYPTION_KEY",
             "GOOGLE_OAUTH_CLIENT_SECRET",
@@ -46,6 +47,7 @@ class ExampleEnvironmentSecurityTests(unittest.TestCase):
             "HEALTHCHECKS_PING_CAMAT_URL",
             "HEALTHCHECKS_PING_MANAGER_URL",
             "HEALTHCHECKS_PING_MARKETING_URL",
+            "HEALTHCHECKS_PING_KOTAFM_URL",
             "TELEGRAM_OWNER_ID",
             "TELEGRAM_MONITOR_CHAT_ID",
         )
