@@ -452,7 +452,7 @@ async def main() -> None:
             else:
                 selected_labels = tuple(
                     BOT_TEST_NAMES[name]
-                    for name in ("polisi", "camat", "manager", "marketing")
+                    for name in ("polisi", "camat", "manager", "marketing", "kotafm")
                     if name in TEST_BOTS
                 )
 
