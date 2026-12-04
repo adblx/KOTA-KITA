@@ -1,4 +1,4 @@
-"""Standalone Owner-only Telegram monitor for four Healthchecks.io checks."""
+"""Standalone Owner-only Telegram monitor for five Healthchecks.io checks."""
 from __future__ import annotations
 
 import asyncio
@@ -37,6 +37,7 @@ CHECK_ENV = {
     "Pak Camat": "HEALTHCHECKS_PING_CAMAT_URL",
     "AI Manager": "HEALTHCHECKS_PING_MANAGER_URL",
     "AI Marketing": "HEALTHCHECKS_PING_MARKETING_URL",
+    "KOTA FM": "HEALTHCHECKS_PING_KOTAFM_URL",
 }
 def required_int(value: str, name: str) -> int:
     try:
