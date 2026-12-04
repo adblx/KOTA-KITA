@@ -6,7 +6,7 @@ KOTA FM berjalan sebagai bot kelima di dalam service Wispbyte KOTA KITA. Kode, t
 
 1. Gunakan dependency yang sudah ada di `requirements.txt` (discord.py, PyNaCl, python-dotenv).
 2. Pastikan FFmpeg tersedia di environment hosting dan perintah `ffmpeg` bisa dipanggil.
-3. Tambahkan variabel dari `kota_fm.env.example` ke Environment Variables hosting.
+3. Gunakan `env.example` sebagai daftar environment utama proyek, lalu tambahkan variabel KOTA FM ke Environment Variables hosting.
 4. Isi `KOTA_FM_TOKEN` dengan token bot KOTA FM.
 5. Isi URL stream untuk saluran yang sudah diuji dan mendapat izin relay.
 6. Jalankan service menggunakan startup command KOTA KITA yang sudah ada: `python main.py`. Jangan buat service kedua dan jangan mengganti startup command menjadi `python kota_fm_bot.py`.
@@ -41,4 +41,4 @@ Bot hanya akan masuk ke Voice Channel dengan ID tersebut. Tidak diperlukan ID ch
 
 ## Testing KOTA FM only
 
-Untuk menguji KOTA FM tanpa membuat empat bot lain login, set environment sementara: `TEST_MODE=true` dan `TEST_BOTS=kotafm`. Setelah pengujian, kembalikan `TEST_MODE=false` (atau hapus variabel tersebut) agar kelima bot berjalan normal.
+Untuk menguji KOTA FM tanpa membuat empat bot lain login, set environment sementara: `TEST_MODE=true` dan `TEST_BOTS=kotafm`. KOTA FM sekarang termasuk dalam pemilihan bot terisolasi. Setelah pengujian, kembalikan `TEST_MODE=false` (atau hapus variabel tersebut) agar kelima bot berjalan normal.
