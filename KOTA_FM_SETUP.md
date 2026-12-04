@@ -38,3 +38,7 @@ Bot hanya akan masuk ke Voice Channel dengan ID tersebut. Tidak diperlukan ID ch
 - Timer idle dan cooldown disimpan di memori proses. Jika bot restart, timer yang sedang berjalan akan dimulai ulang dari kondisi awal.
 - FFmpeg harus tersedia di hosting. PyNaCl sudah tercantum di requirements proyek.
 - URL stream harus berupa endpoint audio langsung, bukan halaman web pemutar radio.
+
+## Testing KOTA FM only
+
+Untuk menguji KOTA FM tanpa membuat empat bot lain login, set environment sementara: `TEST_MODE=true` dan `TEST_BOTS=kotafm`. Setelah pengujian, kembalikan `TEST_MODE=false` (atau hapus variabel tersebut) agar kelima bot berjalan normal.
