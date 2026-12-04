@@ -34,8 +34,15 @@ STATIONS = (
 STATION_BY_KEY = {station.key: station for station in STATIONS}
 SESSIONS: dict[int, dict[str, object]] = {}
 COMMANDS_SYNCED = False
+RADIO_VOICE_CHANNEL_ID = 1578255816929312859
+IDLE_LEAVE_SECONDS = 60
+REJOIN_COOLDOWN_SECONDS = 120
+IDLE_TASKS = {}
+COOLDOWN_UNTIL = {}
+GUILD_LOCKS = {}
 
 intents = discord.Intents.default()
+intents.voice_states = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
 
@@ -70,13 +77,16 @@ async def get_voice_session(interaction: discord.Interaction):
     member_voice = interaction.user.voice
     if voice_client is None or not voice_client.is_connected():
         await interaction.response.send_message(
-            "KOTA FM belum terhubung. Jalankan /radio saat kamu berada di Voice Channel.",
+            "KOTA FM belum terhubung. Tunggu sampai ada member masuk ke Voice Channel radio.",
             ephemeral=True,
         )
         return None
-    if member_voice is None or member_voice.channel.id != voice_client.channel.id:
+    if voice_client.channel.id != RADIO_VOICE_CHANNEL_ID:
+        await interaction.response.send_message("KOTA FM hanya boleh berada di Voice Channel radio.", ephemeral=True)
+        return None
+    if member_voice is None or member_voice.channel.id != RADIO_VOICE_CHANNEL_ID:
         await interaction.response.send_message(
-            "Kamu harus berada di Voice Channel yang sama dengan KOTA FM untuk mengontrol radio.",
+            "Kamu harus berada di Voice Channel radio untuk mengontrol KOTA FM.",
             ephemeral=True,
         )
         return None
@@ -182,13 +192,7 @@ class RadioControlButton(discord.ui.Button):
         elif self.action == "stop":
             if voice_client.is_playing() or voice_client.is_paused():
                 voice_client.stop()
-            await voice_client.disconnect()
             session["station"] = None
-            await interaction.response.edit_message(
-                embed=make_embed(interaction.guild_id),
-                view=self.view,
-            )
-            return
 
         await interaction.response.edit_message(
             embed=make_embed(interaction.guild_id),
@@ -205,35 +209,125 @@ class RadioPanel(discord.ui.View):
         self.add_item(RadioControlButton("resume", "Resume", "▶️", discord.ButtonStyle.success))
         self.add_item(RadioControlButton("vol_down", "Vol −", "🔉", discord.ButtonStyle.secondary))
         self.add_item(RadioControlButton("vol_up", "Vol +", "🔊", discord.ButtonStyle.secondary))
-        self.add_item(RadioControlButton("stop", "Stop & Leave", "⏹️", discord.ButtonStyle.danger))
+        self.add_item(RadioControlButton("stop", "Stop Radio", "⏹️", discord.ButtonStyle.danger))
 
 
-@bot.tree.command(name="radio", description="Hubungkan KOTA FM dan tampilkan panel radio")
-@app_commands.guild_only()
-async def radio(interaction: discord.Interaction):
-    if not isinstance(interaction.user, discord.Member) or interaction.user.voice is None:
-        await interaction.response.send_message(
-            "Masuk ke Voice Channel dulu, lalu jalankan /radio.",
-            ephemeral=True,
-        )
+
+def guild_lock(guild_id: int):
+    import asyncio
+    return GUILD_LOCKS.setdefault(guild_id, asyncio.Lock())
+
+
+def human_members(channel: discord.VoiceChannel):
+    return [member for member in channel.members if not member.bot]
+
+
+async def send_radio_panel(guild: discord.Guild):
+    channel = bot.get_channel(RADIO_VOICE_CHANNEL_ID)
+    if not isinstance(channel, discord.VoiceChannel):
+        log.error("Target voice channel %s is unavailable", RADIO_VOICE_CHANNEL_ID)
+        return
+    old_message = SESSIONS.get(guild.id, {}).get("panel_message")
+    if old_message is not None:
+        try:
+            await old_message.delete()
+        except discord.NotFound:
+            pass
+        except discord.HTTPException:
+            log.exception("Could not remove previous KOTA FM panel")
+    message = await channel.send(embed=make_embed(guild.id), view=RadioPanel())
+    session_for(guild.id)["panel_message"] = message
+
+
+async def delete_radio_panel(guild_id: int):
+    message = SESSIONS.get(guild_id, {}).get("panel_message")
+    if message is not None:
+        try:
+            await message.delete()
+        except discord.NotFound:
+            pass
+        except discord.HTTPException:
+            log.exception("Could not delete KOTA FM panel")
+    if guild_id in SESSIONS:
+        SESSIONS[guild_id].pop("panel_message", None)
+        SESSIONS[guild_id]["station"] = None
+
+
+async def leave_when_empty(guild: discord.Guild):
+    import asyncio
+    await asyncio.sleep(IDLE_LEAVE_SECONDS)
+    async with guild_lock(guild.id):
+        channel = bot.get_channel(RADIO_VOICE_CHANNEL_ID)
+        voice_client = guild.voice_client
+        if not isinstance(channel, discord.VoiceChannel) or human_members(channel):
+            return
+        if voice_client is None or not voice_client.is_connected():
+            return
+        if voice_client.channel.id != RADIO_VOICE_CHANNEL_ID:
+            return
+        if voice_client.is_playing() or voice_client.is_paused():
+            voice_client.stop()
+        await voice_client.disconnect()
+        await delete_radio_panel(guild.id)
+        COOLDOWN_UNTIL[guild.id] = asyncio.get_running_loop().time() + REJOIN_COOLDOWN_SECONDS
+        log.info("KOTA FM left empty voice channel in guild %s; 2-minute cooldown started", guild.id)
+
+
+@bot.event
+async def on_voice_state_update(member: discord.Member, before: discord.VoiceState, after: discord.VoiceState):
+    if member.bot:
+        return
+    joined_target = after.channel is not None and after.channel.id == RADIO_VOICE_CHANNEL_ID
+    left_target = before.channel is not None and before.channel.id == RADIO_VOICE_CHANNEL_ID
+    if not joined_target and not left_target:
         return
 
-    channel = interaction.user.voice.channel
-    voice_client = interaction.guild.voice_client
-    if voice_client is None:
-        await channel.connect()
-    elif voice_client.channel.id != channel.id:
-        await interaction.response.send_message(
-            f"KOTA FM sedang berada di {voice_client.channel.name}. "
-            "Gunakan Voice Channel itu atau tekan Stop & Leave terlebih dahulu.",
-            ephemeral=True,
-        )
-        return
+    guild = member.guild
+    import asyncio
+    async with guild_lock(guild.id):
+        channel = bot.get_channel(RADIO_VOICE_CHANNEL_ID)
+        if not isinstance(channel, discord.VoiceChannel):
+            log.error("Configured KOTA FM voice channel %s not found", RADIO_VOICE_CHANNEL_ID)
+            return
 
-    await interaction.response.send_message(
-        embed=make_embed(interaction.guild_id),
-        view=RadioPanel(),
-    )
+        if human_members(channel):
+            pending = IDLE_TASKS.pop(guild.id, None)
+            if pending is not None and not pending.done():
+                pending.cancel()
+
+            voice_client = guild.voice_client
+            if voice_client is not None and voice_client.is_connected():
+                if voice_client.channel.id != RADIO_VOICE_CHANNEL_ID:
+                    log.warning("KOTA FM is connected to an unexpected voice channel in guild %s", guild.id)
+                    return
+                if SESSIONS.get(guild.id, {}).get("panel_message") is None:
+                    await send_radio_panel(guild)
+                return
+
+            now = asyncio.get_running_loop().time()
+            cooldown = COOLDOWN_UNTIL.get(guild.id, 0)
+            if now < cooldown:
+                remaining = max(1, int(cooldown - now + 0.999))
+                minutes, seconds = divmod(remaining, 60)
+                await channel.send(
+                    "📻 KOTA FM sedang cooldown. Coba lagi dalam **"
+                    + str(minutes).zfill(2) + ":" + str(seconds).zfill(2) + "**."
+                )
+                return
+
+            try:
+                await channel.connect()
+                await send_radio_panel(guild)
+                log.info("KOTA FM auto-connected in guild %s", guild.id)
+            except (discord.ClientException, discord.HTTPException, OSError):
+                log.exception("KOTA FM failed to auto-connect in guild %s", guild.id)
+            return
+
+        voice_client = guild.voice_client
+        if voice_client is not None and voice_client.is_connected() and voice_client.channel.id == RADIO_VOICE_CHANNEL_ID:
+            pending = IDLE_TASKS.get(guild.id)
+            if pending is None or pending.done():
+                IDLE_TASKS[guild.id] = asyncio.create_task(leave_when_empty(guild))
 
 
 @bot.event
