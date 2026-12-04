@@ -1,6 +1,6 @@
 # KOTA-KITA
 
-## Deploy four Discord bots on Wispbyte
+## Deploy five Discord bots on Wispbyte
 
 Use Python 3.11 and upload the contents of `kota-kita-discord-runtime.zip` to the Discord bot application directory. Install dependencies with:
 
@@ -16,13 +16,13 @@ python main.py
 
 The runtime package intentionally excludes `.env`, `data/`, legacy state files, tests, and the old `Bot.zip`. Keep the existing private `.env`, production `data/` directory, and root `violations.json` / `pending_punishments.json` files intact when updating code; Polisi may need the JSON files as one-time migration sources if its SQLite store has not been initialized. Do not replace `.env` with `env.example`; use `env.example` only as a reference for variable names. Replace previously committed credentials with newly rotated values before startup. Back up production databases before any manual file replacement.
 
-The four Discord bots run under independent supervisors in one Python process. A bot-level failure restarts only that bot; a full process crash or event-loop stall can still affect all four.
+The five Discord bots run under independent supervisors in one Python process. A bot-level failure restarts only that bot; a full process crash or event-loop stall can still affect all five.
 
 ## Telegram Monitor (same Wispbyte application)
 
 Telegram Monitor runs as an independently supervised asyncio task inside `main.py`; it does not replace or block the four Discord bot supervisors. Keep the Telegram settings in the same private `.env`. The main runtime requirements already include `aiohttp` and `python-dotenv`.
 
-The monitor is independently supervised: if required environment values are missing or its runtime fails, it logs the reason and retries configuration/startup every 30 seconds. The four Discord bots continue running independently. Do not set Wispbyte `PY_FILE` to `telegram_monitor.py`; keep the startup command `python main.py`.
+The monitor is independently supervised: if required environment values are missing or its runtime fails, it logs the reason and retries configuration/startup every 30 seconds. The five Discord bots continue running independently. Do not set Wispbyte `PY_FILE` to `telegram_monitor.py`; keep the startup command `python main.py`.
 
 ## Telegram Monitor (standalone)
 
@@ -80,6 +80,6 @@ At first upload the bot creates/reuses five folders inside the parent folder: `D
 
 The primary AI-worker database is `data/ai_workers.sqlite3`; the emergency database is `data/ai_workers_emergency.sqlite3`. DB2 is not a continuously mirrored database. It is activated only if startup integrity checks find DB1 unhealthy and a valid encrypted Drive backup can be recovered.
 
-Recovery preserves an encrypted forensic copy of the original DB1 (including existing WAL/SHM files) in `ARSIP`, restores a valid backup into isolated DB2, checks SQLite integrity, and verifies a new post-recovery backup before starting the four Discord bots against DB2. The original DB1 is not overwritten. If Drive credentials, encryption key, backup integrity, or verification are unavailable, startup fails closed rather than silently starting against an unverified database. Do not manually delete or rename DB1/DB2 during recovery.
+Recovery preserves an encrypted forensic copy of the original DB1 (including existing WAL/SHM files) in `ARSIP`, restores a valid backup into isolated DB2, checks SQLite integrity, and verifies a new post-recovery backup before starting the five Discord bots against DB2. The original DB1 is not overwritten. If Drive credentials, encryption key, backup integrity, or verification are unavailable, startup fails closed rather than silently starting against an unverified database. Do not manually delete or rename DB1/DB2 during recovery.
 
 Local retention keeps the three newest encrypted KOTA KITA backup archives and does not delete unrelated files. Test restore and recovery on a separate staging environment before relying on it in production.
