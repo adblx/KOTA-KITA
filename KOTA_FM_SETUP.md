@@ -1,6 +1,6 @@
 # KOTA FM
 
-Bot radio Discord mandiri. Tidak diimpor oleh `main.py` dan tidak mengubah lifecycle empat bot KOTA KITA.
+KOTA FM berjalan sebagai bot kelima di dalam service Wispbyte KOTA KITA. Kode, token, koneksi Discord, dan supervisornya tetap terpisah dari empat bot lain. Jika KOTA FM gagal, supervisor hanya mencoba ulang KOTA FM.
 
 ## Menjalankan
 
@@ -9,7 +9,7 @@ Bot radio Discord mandiri. Tidak diimpor oleh `main.py` dan tidak mengubah lifec
 3. Tambahkan variabel dari `kota_fm.env.example` ke Environment Variables hosting.
 4. Isi `KOTA_FM_TOKEN` dengan token bot KOTA FM.
 5. Isi URL stream untuk saluran yang sudah diuji dan mendapat izin relay.
-6. Startup command: `python kota_fm_bot.py`.
+6. Jalankan service menggunakan startup command KOTA KITA yang sudah ada: `python main.py`. Jangan buat service kedua dan jangan mengganti startup command menjadi `python kota_fm_bot.py`.
 
 ## Izin Discord
 
