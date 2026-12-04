@@ -40,6 +40,7 @@ BOT_TEST_NAMES = {
     "camat": "Pak Camat",
     "manager": "AI Manager",
     "marketing": "AI Marketing",
+    "kotafm": "KOTA FM",
 }
 
 def retry_delay(attempt: int) -> int:
@@ -115,11 +116,12 @@ def create_bot(label: str, restarting: bool = False):
         "Pak Camat": "bot.camat",
         "AI Manager": "bot.manager",
         "AI Marketing": "bot.marketing",
+        "KOTA FM": "kota_fm_bot",
     }
     module_name = module_names[label]
 
     module = importlib.import_module(module_name)
-    if restarting and label in ("Pak Polisi", "Pak Camat"):
+    if restarting and label in ("Pak Polisi", "Pak Camat", "KOTA FM"):
         module = importlib.reload(module)
 
     if label == "AI Manager":
@@ -423,7 +425,7 @@ async def supervise_telegram_monitor() -> None:
 
         except Exception:
             logging.exception(
-                "Telegram Monitor gagal. Empat bot Discord tetap berjalan; "
+                "Telegram Monitor gagal. Bot Discord lainnya tetap berjalan; "
                 "monitor akan dicoba kembali dalam 30 detik."
             )
 
@@ -432,7 +434,7 @@ async def supervise_telegram_monitor() -> None:
 
 async def main() -> None:
     await asyncio.to_thread(prepare_primary_database)
-    labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
+    labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing", "KOTA FM")
     shutdown_event = asyncio.Event()
     tasks = []
     if TEST_MODE:
