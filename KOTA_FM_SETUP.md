@@ -10,6 +10,7 @@ KOTA FM berjalan sebagai bot kelima di dalam service Wispbyte KOTA KITA. Kode, t
 4. Isi `KOTA_FM_TOKEN` dengan token bot KOTA FM.
 5. Isi URL stream untuk saluran yang sudah diuji dan mendapat izin relay.
 6. Jalankan service menggunakan startup command KOTA KITA yang sudah ada: `python main.py`. Jangan buat service kedua dan jangan mengganti startup command menjadi `python kota_fm_bot.py`.
+7. Jika Telegram Monitor/Healthchecks.io dipakai, buat satu check Healthchecks baru khusus KOTA FM dan isi `HEALTHCHECKS_PING_KOTAFM_URL` dengan Ping URL unik. Monitor sekarang mengawasi kelima bot.
 
 ## Izin Discord
 
