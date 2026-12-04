@@ -15,7 +15,7 @@ class BotStartupSmokeTests(unittest.TestCase):
         self.assertEqual(main.select_bot_labels(True, {"kotafm"}), ("KOTA FM",))
         self.assertEqual(len(main.select_bot_labels(False, set())), 5)
 
-    def test_all_four_bots_import_and_complete_setup_without_discord_login(self):
+    def test_all_five_bots_import_and_complete_setup_without_discord_login(self):
         script = r"""
 import asyncio
 import main
@@ -30,7 +30,7 @@ async def run():
             clients[label] = client
             modules[label] = module
 
-        # Production starts all four clients concurrently; exercise shared DB setup that way.
+        # Production starts all five clients concurrently; exercise shared DB setup that way.
         await asyncio.gather(
             modules["Pak Camat"].bot.setup_hook(),
             clients["AI Manager"].setup_hook(),
