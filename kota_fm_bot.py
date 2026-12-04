@@ -225,6 +225,21 @@ def human_members(channel: discord.VoiceChannel):
     return [member for member in channel.members if not member.bot]
 
 
+async def cleanup_orphaned_panels(channel: discord.VoiceChannel) -> None:
+    """Remove old KOTA FM panels that survived a previous process."""
+    try:
+        async for message in channel.history(limit=50):
+            if (
+                bot.user is not None
+                and message.author.id == bot.user.id
+                and message.embeds
+                and message.embeds[0].title == "📻 KOTA FM"
+            ):
+                await message.delete()
+    except discord.HTTPException:
+        log.exception("Could not clean up orphaned KOTA FM panels")
+
+
 async def send_radio_panel(guild: discord.Guild):
     channel = bot.get_channel(RADIO_VOICE_CHANNEL_ID)
     if not isinstance(channel, discord.VoiceChannel):
@@ -238,17 +253,7 @@ async def send_radio_panel(guild: discord.Guild):
             pass
         except discord.HTTPException:
             log.exception("Could not remove previous KOTA FM panel")
-    # Also remove an orphaned panel left behind by a process restart.
-    try:
-        async for old in channel.history(limit=50):
-            if (
-                old.author.id == bot.user.id
-                and old.embeds
-                and old.embeds[0].title == "📻 KOTA FM"
-            ):
-                await old.delete()
-    except discord.HTTPException:
-        log.exception("Could not clean up an orphaned KOTA FM panel")
+    await cleanup_orphaned_panels(channel)
     message = await channel.send(embed=make_embed(guild.id), view=RadioPanel())
     session_for(guild.id)["panel_message"] = message
 
@@ -413,6 +418,9 @@ async def shutdown() -> None:
 @bot.event
 async def on_ready():
     log.info("KOTA FM ready as %s", bot.user)
+    channel = bot.get_channel(RADIO_VOICE_CHANNEL_ID)
+    if isinstance(channel, discord.VoiceChannel):
+        await cleanup_orphaned_panels(channel)
     await restore_radio_presence()
 
 
