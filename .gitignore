@@ -25,3 +25,7 @@ data/*
 pending_punishments.json
 violations.json
 Bot.zip
+
+# Runtime member state must never be committed
+/json/violations.json
+/json/pending_punishments.json
