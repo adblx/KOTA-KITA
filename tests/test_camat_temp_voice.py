@@ -114,6 +114,7 @@ def test_cleanup_deletes_only_marked_empty_rooms_in_trigger_category(monkeypatch
     for channel in channels.values():
         channel.guild = guild
     monkeypatch.setattr(temp_voice, "_get_temp_room_owner", lambda guild_id, channel_id: 123 if channel_id == generated.id else None)
+    monkeypatch.setattr(temp_voice, "_register_temp_room", lambda guild_id, channel_id, owner_id: None)
     monkeypatch.setattr(temp_voice, "_list_temp_rooms", lambda guild_id: [generated.id])
     monkeypatch.setattr(temp_voice, "_delete_temp_room", lambda channel_id: None)
     bot = type("FakeBot", (), {"guilds": [guild]})()
