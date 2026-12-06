@@ -76,7 +76,10 @@ class InferenceClient:
             })
         return providers
 
-    async def _request(self, provider, system, user, max_tokens, json_mode):
+    async def _sleep_before_retry(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+
+    async def _request(self, provider, system, user, max_tokens, json_mode, _retry_count=0):
         allowed_models = FREE_MODELS.get(provider["name"], set())
         if provider["model"] not in allowed_models:
             raise RuntimeError(
@@ -136,9 +139,21 @@ class InferenceClient:
                 _REQUEST_LAST_STARTED[loop] = time.monotonic()
                 async with session.post(endpoint, headers=headers, json=payload) as response:
                     status = response.status
+                    response_headers = dict(response.headers)
                     raw = await response.text()
 
             if status >= 400:
+                retry_after = response_headers.get("Retry-After")
+                if status in (429, 503) and retry_after is not None and _retry_count < 1:
+                    try:
+                        retry_seconds = float(retry_after)
+                    except (TypeError, ValueError):
+                        retry_seconds = 0
+                    if retry_seconds > 0:
+                        await self._sleep_before_retry(retry_seconds)
+                        return await self._request(
+                            provider, system, user, max_tokens, json_mode, _retry_count + 1
+                        )
                 try:
                     error_data = json.loads(raw)
                     error = error_data.get("error", error_data) if isinstance(error_data, dict) else error_data
