@@ -11,6 +11,7 @@ class FakeVoiceChannel:
         self.overwrites = overwrites or {}
         self.members = members or []
         self.name = name
+        self.guild = SimpleNamespace(id=1)
 
 
 class FakeMember:
@@ -35,11 +36,12 @@ def test_only_rooms_in_configured_trigger_category_are_temporary(monkeypatch):
     permanent_camat_voice = FakeVoiceChannel(200, 10, {owner: overwrite}, name="🔊・Office")
     trigger = FakeVoiceChannel(100, 10, {owner: overwrite}, name="🔊・Join")
 
-    assert temp_voice._is_temp_room(generated, 10)
-    assert not temp_voice._is_temp_room(permanent_other_category, 10)
-    assert not temp_voice._is_temp_room(permanent_same_category, 10)
-    assert not temp_voice._is_temp_room(permanent_camat_voice, 10)
-    assert not temp_voice._is_temp_room(trigger, 10)
+    monkeypatch.setattr(temp_voice, "_get_temp_room_owner", lambda guild_id, channel_id: 123 if channel_id == generated.id else None)
+    assert temp_voice._is_temp_room(generated)
+    assert not temp_voice._is_temp_room(permanent_other_category)
+    assert not temp_voice._is_temp_room(permanent_same_category)
+    assert not temp_voice._is_temp_room(permanent_camat_voice)
+    assert not temp_voice._is_temp_room(trigger)
 
 
 def test_temp_room_detection_fails_closed_without_trigger_category(monkeypatch):
@@ -48,7 +50,8 @@ def test_temp_room_detection_fails_closed_without_trigger_category(monkeypatch):
     owner, overwrite = owner_overwrite()
     channel = FakeVoiceChannel(300, 10, {owner: overwrite}, name="🔊・Generated")
 
-    assert not temp_voice._is_temp_room(channel, None)
+    monkeypatch.setattr(temp_voice, "_get_temp_room_owner", lambda guild_id, channel_id: None)
+    assert not temp_voice._is_temp_room(channel)
 
 
 def test_temp_room_detection_disabled_without_trigger_channel(monkeypatch):
@@ -57,7 +60,8 @@ def test_temp_room_detection_disabled_without_trigger_channel(monkeypatch):
     owner, overwrite = owner_overwrite()
     channel = FakeVoiceChannel(300, 10, {owner: overwrite})
 
-    assert not temp_voice._is_temp_room(channel, 10)
+    monkeypatch.setattr(temp_voice, "_get_temp_room_owner", lambda guild_id, channel_id: None)
+    assert not temp_voice._is_temp_room(channel)
 
 def test_room_commands_reject_permanent_voice_channel_without_error(monkeypatch):
     from unittest.mock import AsyncMock
@@ -70,8 +74,10 @@ def test_room_commands_reject_permanent_voice_channel_without_error(monkeypatch)
     permanent = FakeVoiceChannel(200, 10, {})
     trigger = FakeVoiceChannel(100, 10, {})
     guild = type("FakeGuild", (), {
-        "get_channel": lambda self, channel_id: trigger if channel_id == 100 else None,
+        "get_channel": lambda self, channel_id: trigger if channel_id == 100 else permanent if channel_id == 200 else None,
     })()
+    permanent.guild = guild
+    trigger.guild = guild
     message = type("FakeMessage", (), {})()
     message.author = owner
     message.author.voice = SimpleNamespace(channel=permanent)
@@ -99,11 +105,17 @@ def test_cleanup_deletes_only_marked_empty_rooms_in_trigger_category(monkeypatch
     for channel in (generated, permanent_same_category, permanent_camat_voice):
         channel.delete = AsyncMock()
 
+    channels = {channel.id: channel for channel in (trigger, generated, permanent_same_category, permanent_camat_voice)}
     guild = type("FakeGuild", (), {
         "id": 1,
-        "voice_channels": [trigger, generated, permanent_same_category, permanent_camat_voice],
-        "get_channel": lambda self, channel_id: trigger if channel_id == 100 else None,
+        "voice_channels": list(channels.values()),
+        "get_channel": lambda self, channel_id: channels.get(channel_id),
     })()
+    for channel in channels.values():
+        channel.guild = guild
+    monkeypatch.setattr(temp_voice, "_get_temp_room_owner", lambda guild_id, channel_id: 123 if channel_id == generated.id else None)
+    monkeypatch.setattr(temp_voice, "_list_temp_rooms", lambda guild_id: [generated.id])
+    monkeypatch.setattr(temp_voice, "_delete_temp_room", lambda channel_id: None)
     bot = type("FakeBot", (), {"guilds": [guild]})()
 
     asyncio.run(temp_voice.cleanup_temp_voice_rooms(bot))
@@ -119,9 +131,12 @@ def test_temp_voice_creates_room_and_moves_member_when_permissions_allow(monkeyp
     monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 100)
     monkeypatch.setattr(temp_voice, "_CREATE_COOLDOWN_UNTIL", 0.0)
     monkeypatch.setattr(temp_voice, "_CREATE_RATE_LIMIT_HITS", 0)
-    category = SimpleNamespace(
-        permissions_for=lambda member: SimpleNamespace(manage_channels=True)
-    )
+    class FakeCategory:
+        id = 10
+        def permissions_for(self, member):
+            return SimpleNamespace(manage_channels=True, manage_roles=True)
+    monkeypatch.setattr(temp_voice.discord, "CategoryChannel", FakeCategory)
+    category = FakeCategory()
     trigger = SimpleNamespace(
         id=100,
         name="Join to Create",
@@ -131,6 +146,7 @@ def test_temp_voice_creates_room_and_moves_member_when_permissions_allow(monkeyp
         permissions_for=lambda member: SimpleNamespace(move_members=True),
     )
     room = SimpleNamespace(id=300)
+    monkeypatch.setattr(temp_voice, "_register_temp_room", lambda guild_id, channel_id, owner_id: None)
     guild = SimpleNamespace(
         id=42,
         me=SimpleNamespace(guild_permissions=SimpleNamespace(manage_channels=True)),
@@ -157,9 +173,14 @@ def test_temp_voice_creation_stops_before_discord_call_when_permissions_missing(
     from unittest.mock import AsyncMock
 
     monkeypatch.setattr(temp_voice, "CREATE_CHANNEL_ID", 100)
+    class FakeCategory:
+        id = 10
+        def permissions_for(self, member):
+            return SimpleNamespace(manage_channels=False, manage_roles=False)
+    monkeypatch.setattr(temp_voice.discord, "CategoryChannel", FakeCategory)
     trigger = type("FakeTrigger", (), {
         "id": 100,
-        "category": SimpleNamespace(permissions_for=lambda member: SimpleNamespace(manage_channels=False)),
+        "category": FakeCategory(),
         "bitrate": 64000,
         "permissions_for": lambda self, member: SimpleNamespace(
             manage_channels=False, move_members=True
