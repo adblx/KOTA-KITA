@@ -46,7 +46,11 @@ class InferenceClient:
             gemini_base_url = gemini_base_url.removesuffix("/openai")
         self.primary = {
             "name": "Google Gemini",
-            "kind": "gemini",
+            "kind": (
+                "gemini"
+                if "generativelanguage.googleapis.com" in gemini_base_url
+                else "openai"
+            ),
             "base_url": gemini_base_url,
             "api_key": config.INFERENCE_API_KEY if api_key is None else api_key,
             "model": model or config.INFERENCE_MODEL,
