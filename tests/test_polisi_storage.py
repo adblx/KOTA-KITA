@@ -101,6 +101,31 @@ class PolisiStorageTests(unittest.TestCase):
                 ).fetchone()
             self.assertIsNone(marker)
 
+    def test_missing_legacy_files_do_not_mark_migration_complete(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            db = root / "polisi.sqlite3"
+            violations_file = root / "violations.json"
+            pending_file = root / "pending_punishments.json"
+
+            self.assertEqual(
+                polisi_storage.load_state(db, violations_file, pending_file),
+                ({}, []),
+            )
+            with sqlite3.connect(db) as conn:
+                marker = conn.execute(
+                    "SELECT value FROM police_meta WHERE key='legacy_json_migrated'"
+                ).fetchone()
+            self.assertIsNone(marker)
+
+            legacy = {"789": [{"reason": "restored", "points": 1, "timestamp": 10.0}]}
+            violations_file.write_text(json.dumps(legacy), encoding="utf-8")
+            pending_file.write_text("[]", encoding="utf-8")
+            self.assertEqual(
+                polisi_storage.load_state(db, violations_file, pending_file),
+                (legacy, []),
+            )
+
     def test_saves_are_readable_and_validated(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
