@@ -85,7 +85,7 @@ class InferenceClientTests(unittest.IsolatedAsyncioTestCase):
             InferenceClient(
                 base_url="https://example.invalid/v1",
                 api_key="test-only",
-                model="test-model",
+                model="gemini-3.8-flash",
                 timeout=2,
             )
             for _ in range(4)
@@ -115,7 +115,7 @@ class InferenceClientTests(unittest.IsolatedAsyncioTestCase):
         client = InferenceClient(
             base_url="https://example.invalid/v1",
             api_key="test-only",
-            model="test-model",
+            model="gemini-3.8-flash",
             timeout=2,
         )
         sleeper = AsyncMock()
@@ -136,7 +136,7 @@ class InferenceClientTests(unittest.IsolatedAsyncioTestCase):
         client = InferenceClient(
             base_url="https://example.invalid/v1",
             api_key="test-only",
-            model="test-model",
+            model="gemini-3.8-flash",
             timeout=2,
         )
 
