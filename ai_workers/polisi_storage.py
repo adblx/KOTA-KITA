@@ -87,6 +87,14 @@ def load_state(
             existing_state = conn.execute(
                 "SELECT 1 FROM police_state LIMIT 1"
             ).fetchone()
+            if (
+                existing_state is None
+                and not violations_file.is_file()
+                and not pending_file.is_file()
+            ):
+                # Keep migration open until a legacy source is available.
+                return {}, []
+
             if existing_state is None:
                 violations = (
                     json.loads(violations_file.read_text(encoding="utf-8"))
