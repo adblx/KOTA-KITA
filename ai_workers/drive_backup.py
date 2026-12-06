@@ -262,8 +262,14 @@ def list_backups(category: str = "DATABASE_UTAMA") -> list[dict]:
         raise ValueError(f"Unknown backup category: {category}")
     response = requests.get(
         f"{API_URL}/files", headers=_headers(token),
-        params={"q": f"'{folder}' in parents and trashed=false", "orderBy": "createdTime desc",
-                "pageSize": 100, "fields": "files(id,name,size,createdTime,description,mimeType)"},
+        params={
+            "q": f"'{folder}' in parents and trashed=false",
+            "orderBy": "createdTime desc",
+            "pageSize": 100,
+            "fields": "files(id,name,size,createdTime,description,mimeType)",
+            "supportsAllDrives": "true",
+            "includeItemsFromAllDrives": "true",
+        },
         timeout=20,
     )
     response.raise_for_status()
