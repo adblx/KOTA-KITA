@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from urllib.parse import quote
 
 import aiohttp
@@ -29,10 +30,14 @@ FALLBACK_PROVIDERS = (
     ("Cloudflare Workers AI", "CLOUDFLARE"),
 )
 FALLBACK_DELAY_SECONDS = 10
+_REQUEST_GATES = {}
+_REQUEST_LAST_STARTED = {}
 
 
 class InferenceClient:
     """Try each free provider once, in the approved order."""
+
+    REQUEST_MIN_INTERVAL_SECONDS = 1.0
 
     def __init__(self, base_url=None, api_key=None, model=None, timeout=None):
         gemini_base_url = (base_url or config.INFERENCE_BASE_URL).rstrip("/")
@@ -121,21 +126,31 @@ class InferenceClient:
                     "Authorization": f"Bearer {provider['api_key']}",
                 }
 
-            async with session.post(endpoint, headers=headers, json=payload) as response:
-                raw = await response.text()
-                if response.status >= 400:
-                    try:
-                        data = json.loads(raw)
-                        error = data.get("error", data) if isinstance(data, dict) else data
-                        detail = json.dumps(error, ensure_ascii=False)[:600]
-                    except (ValueError, TypeError):
-                        detail = raw[:600]
-                    detail = detail.replace(provider["api_key"], "[REDACTED]")
-                    raise RuntimeError(f"HTTP {response.status}: {detail}")
+            loop = asyncio.get_running_loop()
+            gate = _REQUEST_GATES.setdefault(loop, asyncio.Lock())
+            async with gate:
+                elapsed = time.monotonic() - _REQUEST_LAST_STARTED.get(loop, 0.0)
+                wait = self.REQUEST_MIN_INTERVAL_SECONDS - elapsed
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                _REQUEST_LAST_STARTED[loop] = time.monotonic()
+                async with session.post(endpoint, headers=headers, json=payload) as response:
+                    status = response.status
+                    raw = await response.text()
+
+            if status >= 400:
                 try:
-                    data = json.loads(raw)
-                except (ValueError, TypeError) as exc:
-                    raise RuntimeError("Respons provider bukan JSON valid") from exc
+                    error_data = json.loads(raw)
+                    error = error_data.get("error", error_data) if isinstance(error_data, dict) else error_data
+                    detail = json.dumps(error, ensure_ascii=False)[:600]
+                except (ValueError, TypeError):
+                    detail = raw[:600]
+                detail = detail.replace(provider["api_key"], "[REDACTED]")
+                raise RuntimeError(f"HTTP {status}: {detail}")
+            try:
+                data = json.loads(raw)
+            except (ValueError, TypeError) as exc:
+                raise RuntimeError("Respons provider bukan JSON valid") from exc
 
         if provider["kind"] == "gemini":
             candidates = data.get("candidates") or []
