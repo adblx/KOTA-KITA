@@ -13,8 +13,8 @@ class ProjectLayoutTests(unittest.TestCase):
 
     def test_legacy_state_and_diagnostic_scripts_are_in_expected_folders(self):
         for path in (
-            ROOT / "json" / "violations.json",
-            ROOT / "json" / "pending_punishments.json",
+            ROOT / "json" / "violations.example.json",
+            ROOT / "json" / "pending_punishments.example.json",
             ROOT / "db" / "check_database.py",
             ROOT / "db" / "check_db_details.py",
             ROOT / "db" / "check_db_queries.py",
