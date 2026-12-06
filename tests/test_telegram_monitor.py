@@ -47,24 +47,25 @@ class TelegramMonitorTests(unittest.TestCase):
 
 
 class HealthchecksApiMatchingTests(unittest.IsolatedAsyncioTestCase):
-    async def test_ignores_ambiguous_healthchecks_names(self):
+    async def test_fetches_each_check_by_its_configured_id(self):
         with TemporaryDirectory() as temp:
             settings = {
                 "db_path": Path(temp) / "monitor.sqlite3",
                 "api_key": "read-only-key",
-                "checks": {"Pak Polisi": "Polisi Check", "Pak Camat": "Camat Check"},
+                "checks": {"Pak Polisi": "Pak Polisi", "Pak Camat": "Pak Camat"},
+                "check_ids": {"Pak Polisi": "polisi-id", "Pak Camat": "camat-id"},
             }
             monitor = TelegramMonitor(settings)
-            monitor.api_json = AsyncMock(return_value={
-                "checks": [
-                    {"name": "Polisi Check", "status": "up"},
-                    {"name": "Camat Check", "status": "down"},
-                    {"name": "Camat Check", "status": "up"},
-                ]
-            })
+            monitor.api_json = AsyncMock(side_effect=[
+                {"status": "up"},
+                {"status": "down"},
+            ])
             matched = await monitor.fetch_checks()
             self.assertEqual(matched["Pak Polisi"]["status"], "up")
-            self.assertNotIn("Pak Camat", matched)
+            self.assertEqual(matched["Pak Camat"]["status"], "down")
+            self.assertEqual(monitor.api_json.await_count, 2)
+            self.assertIn("/checks/polisi-id", monitor.api_json.await_args_list[0].args[0])
+            self.assertIn("/checks/camat-id", monitor.api_json.await_args_list[1].args[0])
 
 
 class MissingHealthchecksTests(unittest.IsolatedAsyncioTestCase):
@@ -73,10 +74,11 @@ class MissingHealthchecksTests(unittest.IsolatedAsyncioTestCase):
             settings = {
                 "db_path": Path(temp) / "monitor.sqlite3",
                 "api_key": "read-only-key",
-                "checks": {"Pak Polisi": "Polisi Check"},
+                "checks": {"Pak Polisi": "Pak Polisi"},
+                "check_ids": {"Pak Polisi": "polisi-id"},
             }
             monitor = TelegramMonitor(settings)
-            monitor.api_json = AsyncMock(return_value={"checks": []})
+            monitor.api_json = AsyncMock(side_effect=RuntimeError("HTTP 404: not found"))
             monitor.send_alert = AsyncMock()
 
             await monitor.monitor_once()
@@ -92,12 +94,11 @@ class MissingHealthchecksTests(unittest.IsolatedAsyncioTestCase):
             settings = {
                 "db_path": Path(temp) / "monitor.sqlite3",
                 "api_key": "read-only-key",
-                "checks": {"Pak Polisi": "Polisi Check"},
+                "checks": {"Pak Polisi": "Pak Polisi"},
+                "check_ids": {"Pak Polisi": "polisi-id"},
             }
             monitor = TelegramMonitor(settings)
-            monitor.api_json = AsyncMock(return_value={
-                "checks": [{"name": "Polisi Check", "status": "up"}]
-            })
+            monitor.api_json = AsyncMock(return_value={"status": "up"})
             monitor.send_alert = AsyncMock()
             monitor.store.update_status("Pak Polisi", "unknown", None)
 

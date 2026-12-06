@@ -15,15 +15,18 @@ class HealthchecksReadOnlyApiTests(unittest.IsolatedAsyncioTestCase):
                     "Pak Polisi": "Pak Polisi",
                     "Pak Camat": "Pak Camat",
                 },
+                "check_ids": {
+                    "Pak Polisi": "polisi-id",
+                    "Pak Camat": "camat-id",
+                },
             })
 
             async def fake_api(url, *, headers=None, payload=None):
                 self.assertEqual(headers, {"X-Api-Key": "read-only-key"})
-                return {
-                    "checks": [
-                        {"name": "Pak Polisi", "status": "up"},
-                    ]
-                }
+                if url.endswith("/camat-id"):
+                    raise RuntimeError("HTTP 404: not found")
+                self.assertTrue(url.endswith("/polisi-id"))
+                return {"status": "up"}
 
             monitor.api_json = fake_api
             checks = await monitor.fetch_checks()
