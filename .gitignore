@@ -22,6 +22,11 @@ data/*
 *.sqlite-shm
 *.db-wal
 *.db-shm
-pending_punishments.json
+
+# Private moderation state must never be committed
 violations.json
+pending_punishments.json
+json/violations.json
+json/pending_punishments.json
+
 Bot.zip
