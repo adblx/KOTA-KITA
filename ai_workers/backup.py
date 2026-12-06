@@ -34,10 +34,15 @@ def backup_targets() -> dict[str, Path]:
 
 
 def json_targets() -> dict[str, Path]:
-    """File data Pak Polisi (bukan SQLite). Lokasinya tetap, sama dengan polisi.py."""
+    """File state Pak Polisi; support json/ and old root-level locations."""
+    def state_file(filename: str) -> Path:
+        moved = ROOT / "json" / filename
+        previous = ROOT / filename
+        return moved if moved.exists() or not previous.exists() else previous
+
     return {
-        "polisi_violations": ROOT / "violations.json",
-        "polisi_pending": ROOT / "pending_punishments.json",
+        "polisi_violations": state_file("violations.json"),
+        "polisi_pending": state_file("pending_punishments.json"),
     }
 
 

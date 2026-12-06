@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from telegram_monitor import MonitorStore, TelegramMonitor, check_id_from_ping_url
+from bot.telegram_monitor import MonitorStore, TelegramMonitor, check_id_from_ping_url
 from ai_workers.healthchecks import heartbeat_interval, ping_url_for
 
 

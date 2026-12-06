@@ -36,6 +36,13 @@ def _project_path(value: str) -> Path:
     return path if path.is_absolute() else config.PROJECT_ROOT / path
 
 
+def _legacy_state_path(filename: str) -> Path:
+    """Prefer json/ while still reading root-level files from older deployments."""
+    moved = _project_path(f"json/{filename}")
+    previous = _project_path(filename)
+    return moved if moved.exists() or not previous.exists() else previous
+
+
 def _run_backup() -> dict:
     if not config.BACKUP_ENCRYPTION_KEY:
         raise RuntimeError("Backup encryption key is required; no backup was created.")
@@ -70,8 +77,8 @@ def _create_backup() -> dict:
         databases.append(("telegram_monitor", monitor_db))
 
     state_files = (
-        _project_path("violations.json"),
-        _project_path("pending_punishments.json"),
+        _legacy_state_path("violations.json"),
+        _legacy_state_path("pending_punishments.json"),
     )
     try:
         for label, db_path in databases:

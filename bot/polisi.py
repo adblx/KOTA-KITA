@@ -31,8 +31,18 @@ POLICE_CHANNEL_ID = required_id("POLISI_CHANNEL_ID")
 JAIL_CHANNEL_ID = required_id("POLISI_JAIL_CHANNEL_ID")
 ANNOUNCE_CHANNEL_ID = required_id("POLISI_ANNOUNCE_CHANNEL_ID")
 
-VIOLATIONS_FILE = BASE_DIR / "violations.json"
-PENDING_FILE = BASE_DIR / "pending_punishments.json"  # one-time migration source
+JSON_DIR = BASE_DIR / "json"
+
+
+def legacy_state_file(filename: str) -> Path:
+    """Prefer the organized JSON folder while preserving old deployments."""
+    moved = JSON_DIR / filename
+    previous = BASE_DIR / filename
+    return moved if moved.exists() or not previous.exists() else previous
+
+
+VIOLATIONS_FILE = legacy_state_file("violations.json")
+PENDING_FILE = legacy_state_file("pending_punishments.json")  # one-time migration source
 POLISI_DB_PATH = Path(os.getenv("POLISI_DB_PATH", "data/polisi.sqlite3"))
 if not POLISI_DB_PATH.is_absolute():
     POLISI_DB_PATH = BASE_DIR / POLISI_DB_PATH

@@ -404,7 +404,7 @@ async def supervise_telegram_monitor() -> None:
     """Run Telegram Monitor independently; retry configuration and runtime failures."""
     while True:
         try:
-            from telegram_monitor import TelegramMonitor, load_settings
+            from bot.telegram_monitor import TelegramMonitor, load_settings
 
             settings = load_settings()
             logging.info(

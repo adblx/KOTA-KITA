@@ -122,7 +122,9 @@ def test_backup_rejects_invalid_legacy_state_and_cleans_temporary_files(
             conn.execute("CREATE TABLE sample (value TEXT)")
             conn.execute("INSERT INTO sample VALUES ('original')")
 
-    (tmp_path / filename).write_text(contents, encoding="utf-8")
+    state_dir = tmp_path / "json"
+    state_dir.mkdir()
+    (state_dir / filename).write_text(contents, encoding="utf-8")
     (tmp_path / "reports").mkdir()
 
     with patch.multiple(

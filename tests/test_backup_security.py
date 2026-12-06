@@ -207,8 +207,9 @@ class BackupSecurityTests(unittest.TestCase):
             root = Path(temp)
             (root / "data").mkdir()
             (root / "reports").mkdir()
-            (root / "violations.json").write_text('{"123": []}', encoding="utf-8")
-            (root / "pending_punishments.json").write_text("[]", encoding="utf-8")
+            (root / "json").mkdir()
+            (root / "json" / "violations.json").write_text('{"123": []}', encoding="utf-8")
+            (root / "json" / "pending_punishments.json").write_text("[]", encoding="utf-8")
             outside = root / "outside-secret.txt"
             outside.write_text("do not archive", encoding="utf-8")
             for name in (

@@ -2,7 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from telegram_monitor import TelegramMonitor
+from bot.telegram_monitor import TelegramMonitor
 
 
 class HealthchecksReadOnlyApiTests(unittest.IsolatedAsyncioTestCase):
