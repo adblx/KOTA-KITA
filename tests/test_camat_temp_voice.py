@@ -74,6 +74,7 @@ def test_room_commands_reject_permanent_voice_channel_without_error(monkeypatch)
     permanent = FakeVoiceChannel(200, 10, {})
     trigger = FakeVoiceChannel(100, 10, {})
     guild = type("FakeGuild", (), {
+        "id": 1,
         "get_channel": lambda self, channel_id: trigger if channel_id == 100 else permanent if channel_id == 200 else None,
     })()
     permanent.guild = guild
