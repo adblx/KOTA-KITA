@@ -93,29 +93,41 @@ class BackupSecurityTests(unittest.TestCase):
             source = Path(temp) / "backup.zip.enc"
             content = os.urandom(2 * 1024 * 1024 + 19)
             source.write_bytes(content)
-            response = Mock()
-            response.json.return_value = {"id": "drive-file-id"}
+            initiated = Mock()
+            initiated.ok = True
+            initiated.headers = {"Location": "https://upload.example.invalid/session"}
+            uploaded = Mock()
+            uploaded.ok = True
+            uploaded.json.return_value = {"id": "drive-file-id"}
+            remote = Mock()
+            remote.iter_content.return_value = [content]
+            captured = {}
+
+            def put(url, **kwargs):
+                captured["url"] = url
+                captured["headers"] = kwargs["headers"]
+                captured["data_type"] = type(kwargs["data"]).__name__
+                captured["uploaded_bytes"] = kwargs["data"].read()
+                return uploaded
+
             with (
                 patch.object(drive_backup.config, "DRIVE_ENABLED", True),
-                patch.object(drive_backup.config, "DRIVE_FOLDER_ID", "folder"),
                 patch.object(drive_backup, "_access_token", return_value="access"),
                 patch.object(drive_backup, "ensure_backup_folders", return_value={"DATABASE_UTAMA": "folder"}),
-                patch.object(drive_backup.requests, "post", return_value=response) as post,
-                patch.object(
-                    drive_backup.requests, "get",
-                    return_value=Mock(iter_content=Mock(return_value=[content])),
-                ) as get,
+                patch.object(drive_backup.requests, "post", return_value=initiated) as post,
+                patch.object(drive_backup.requests, "put", side_effect=put) as put_mock,
+                patch.object(drive_backup.requests, "get", return_value=remote) as get,
             ):
                 result = drive_backup.upload_file(str(source))
+
             self.assertEqual(result["id"], "drive-file-id")
-            self.assertEqual(get.call_args.kwargs["params"]["supportsAllDrives"], "true")
-            kwargs = post.call_args.kwargs
-            self.assertNotIsInstance(kwargs["data"], (bytes, bytearray))
-            uploaded = b"".join(kwargs["data"])
-            self.assertIn(content, uploaded)
-            self.assertEqual(
-                int(kwargs["headers"]["Content-Length"]), len(uploaded)
-            )
+            self.assertEqual(captured["uploaded_bytes"], content)
+            self.assertEqual(captured["headers"]["Content-Length"], str(len(content)))
+            self.assertEqual(captured["data_type"], "BufferedReader")
+            self.assertEqual(post.call_args.kwargs["params"]["supportsAllDrives"], "true")
+            self.assertEqual(put_mock.call_args.args[0], "https://upload.example.invalid/session")
+            self.assertTrue(result["verified"])
+            self.assertEqual(get.call_args.kwargs["params"]["alt"], "media")
 
     def test_drive_backup_listing_supports_shared_drives(self):
         from unittest.mock import Mock
