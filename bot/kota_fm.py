@@ -121,6 +121,43 @@ def ffmpeg_options() -> dict[str, str]:
     }
 
 
+class DiagnosticAudioSource(discord.AudioSource):
+    """Count PCM frames read by discord.py without changing the audio payload."""
+
+    def __init__(self, source: discord.AudioSource, stats: dict[str, int], label: str):
+        self.source = source
+        self.stats = stats
+        self.label = label
+
+    def read(self) -> bytes:
+        try:
+            data = self.source.read()
+        except Exception:
+            self.stats["read_errors"] += 1
+            log.exception("AudioSource.read gagal untuk %s.", self.label)
+            raise
+        if data:
+            self.stats["pcm_frames"] += 1
+            self.stats["pcm_bytes"] += len(data)
+            if self.stats["pcm_frames"] % 500 == 0:
+                log.info(
+                    "AUDIO-DIAG %s: PCM frames=%s bytes=%s; voice packets=%s send_errors=%s.",
+                    self.label, self.stats["pcm_frames"], self.stats["pcm_bytes"],
+                    self.stats["voice_packets"], self.stats["send_errors"],
+                )
+        else:
+            self.stats["empty_reads"] += 1
+            if self.stats["empty_reads"] == 1:
+                log.warning("AUDIO-DIAG %s: AudioSource.read mengembalikan data kosong.", self.label)
+        return data
+
+    def is_opus(self) -> bool:
+        return self.source.is_opus()
+
+    def cleanup(self) -> None:
+        self.source.cleanup()
+
+
 class RadioController:
     def __init__(self, client: discord.Client, stations: dict[str, dict[str, str]]):
         self.client = client
@@ -137,6 +174,8 @@ class RadioController:
         self.cooldown_until = 0.0
         self.lock = asyncio.Lock()
         self.cooldown_notice_at = 0.0
+        self.audio_diag: dict[str, int] = {}
+        self._diagnostic_voice_client: discord.VoiceClient | None = None
 
     def human_members(self) -> list[discord.Member]:
         # Resolve the configured channel before checking its members. The first
@@ -200,6 +239,36 @@ class RadioController:
         embed.set_footer(text="Kontrol hanya bisa digunakan member di voice channel KOTA FM.")
         return embed
 
+    def install_voice_diagnostics(self) -> None:
+        vc = self.voice_client
+        if not vc or self._diagnostic_voice_client is vc:
+            return
+        original_send = vc.send_audio_packet
+        stats = self.audio_diag
+
+        def tracked_send(data: bytes, *, encode: bool = True) -> None:
+            try:
+                original_send(data, encode=encode)
+                stats["voice_packets"] = stats.get("voice_packets", 0) + 1
+                stats["voice_bytes"] = stats.get("voice_bytes", 0) + len(data)
+                if stats["voice_packets"] % 500 == 0:
+                    log.info(
+                        "AUDIO-DIAG Discord send: packets=%s input_bytes=%s errors=%s.",
+                        stats["voice_packets"], stats["voice_bytes"], stats["send_errors"],
+                    )
+            except Exception:
+                stats["send_errors"] = stats.get("send_errors", 0) + 1
+                log.exception("AUDIO-DIAG gagal mengirim paket audio ke Discord.")
+                raise
+
+        vc.send_audio_packet = tracked_send
+        self._diagnostic_voice_client = vc
+        log.info(
+            "VOICE-DIAG: connected=%s channel=%s opus_loaded=%s latency=%.3fs.",
+            vc.is_connected(), getattr(vc.channel, "id", None),
+            discord.opus.is_loaded(), getattr(vc, "latency", float("nan")),
+        )
+
     async def ensure_voice_connection(self) -> bool:
         channel = self.client.get_channel(VOICE_CHANNEL_ID)
         if not isinstance(channel, discord.VoiceChannel):
@@ -214,6 +283,7 @@ class RadioController:
 
         try:
             self.voice_client = await channel.connect(timeout=20, reconnect=True)
+            self.install_voice_diagnostics()
             log.info("Terhubung ke voice channel %s.", channel.id)
             return True
         except (discord.ClientException, discord.HTTPException, asyncio.TimeoutError):
@@ -331,7 +401,29 @@ class RadioController:
                 **ffmpeg_options(),
             )
             audio = discord.PCMVolumeTransformer(source, volume=self.volume)
+            self.audio_diag = {
+                "pcm_frames": 0, "pcm_bytes": 0, "empty_reads": 0,
+                "read_errors": 0, "voice_packets": 0, "voice_bytes": 0,
+                "send_errors": 0,
+            }
+            diagnostic_audio = DiagnosticAudioSource(audio, self.audio_diag, key)
+            log.info(
+                "AUDIO-DIAG start %s: opus_loaded=%s connected=%s playing_before=%s "
+                "paused_before=%s volume=%.2f channel=%s.",
+                key, discord.opus.is_loaded(), self.voice_client.is_connected(),
+                self.voice_client.is_playing(), self.voice_client.is_paused(),
+                self.volume, getattr(self.voice_client.channel, "id", None),
+            )
+
             def after_playback(error: Exception | None) -> None:
+                log.info(
+                    "AUDIO-DIAG end %s: pcm_frames=%s pcm_bytes=%s empty_reads=%s "
+                    "read_errors=%s voice_packets=%s voice_bytes=%s send_errors=%s.",
+                    key, self.audio_diag.get("pcm_frames", 0), self.audio_diag.get("pcm_bytes", 0),
+                    self.audio_diag.get("empty_reads", 0), self.audio_diag.get("read_errors", 0),
+                    self.audio_diag.get("voice_packets", 0), self.audio_diag.get("voice_bytes", 0),
+                    self.audio_diag.get("send_errors", 0),
+                )
                 if error:
                     log.error("Stream playback error pada %s: %s", key, error)
                     return
@@ -343,7 +435,7 @@ class RadioController:
                     return_code,
                 )
 
-            self.voice_client.play(audio, after=after_playback)
+            self.voice_client.play(diagnostic_audio, after=after_playback)
             self.station_key = key
             self.paused = False
             await self.update_panel()
