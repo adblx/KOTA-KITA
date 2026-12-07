@@ -117,7 +117,7 @@ def ffmpeg_options() -> dict[str, str]:
             "-nostdin -reconnect 1 -reconnect_streamed 1 "
             "-reconnect_delay_max 5 -rw_timeout 15000000"
         ),
-        "options": "-vn -loglevel warning",
+        "options": "-vn -loglevel info",
     }
 
 
@@ -331,11 +331,19 @@ class RadioController:
                 **ffmpeg_options(),
             )
             audio = discord.PCMVolumeTransformer(source, volume=self.volume)
-            self.voice_client.play(
-                audio,
-                after=lambda error: log.error("Stream playback error: %s", error)
-                if error else None,
-            )
+            def after_playback(error: Exception | None) -> None:
+                if error:
+                    log.error("Stream playback error pada %s: %s", key, error)
+                    return
+                process = getattr(source, "_process", None)
+                return_code = process.poll() if process else None
+                log.warning(
+                    "Stream %s berhenti. FFmpeg return code: %s.",
+                    key,
+                    return_code,
+                )
+
+            self.voice_client.play(audio, after=after_playback)
             self.station_key = key
             self.paused = False
             await self.update_panel()
