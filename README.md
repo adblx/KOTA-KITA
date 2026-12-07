@@ -1,6 +1,6 @@
 # KOTA-KITA
 
-## Deploy four Discord bots on Wispbyte
+## Deploy KOTA KITA bots on one Wispbyte application
 
 Use Python 3.11 and upload the contents of `kota-kita-discord-runtime.zip` to the Discord bot application directory. Install dependencies with:
 
@@ -16,7 +16,22 @@ python main.py
 
 The runtime package intentionally excludes `.env`, `data/`, legacy state files, tests, and the old `Bot.zip`. Keep the existing private `.env`, production `data/` directory, and `json/violations.json` / `json/pending_punishments.json` files intact when updating code; Polisi may need the JSON files as one-time migration sources if its SQLite store has not been initialized. The bot also supports old root-level JSON paths during deployment transition. Do not replace `.env` with `env.example`; use `env.example` only as a reference for variable names. Replace previously committed credentials with newly rotated values before startup. Back up production databases before any manual file replacement.
 
-The four Discord bots run under independent supervisors in one Python process. A bot-level failure restarts only that bot; a full process crash or event-loop stall can still affect all four.
+The four existing Discord bots run under independent asyncio supervisors in the main Python process. A bot-level failure restarts only that bot, but a full process crash or event-loop stall can still affect all four.
+
+## KOTA FM process isolation (same Wispbyte application)
+
+KOTA FM is designed to run as a child OS process launched and monitored by `main.py`. It uses the same Wispbyte application and installed dependencies; no second hosting plan is required. A KOTA FM process crash is retried with bounded backoff and does not cancel the four existing bot tasks.
+
+The launcher passes the child only non-secret runtime essentials and variables prefixed with `KOTA_FM_`; the four existing Discord tokens and AI/backup credentials are not copied into the child environment. On POSIX hosts, KOTA FM starts in its own process session and shutdown first sends SIGTERM, then SIGKILL after a 10-second grace period.
+
+To keep the feature dormant until the radio bot implementation is ready, leave these values as shown in `env.example`:
+- `KOTA_FM_ENABLED=false`
+- `KOTA_FM_TOKEN=`
+- `KOTA_FM_VOICE_CHANNEL_ID=1578255816929312859`
+
+When `bot/kota_fm.py` is added, set `KOTA_FM_TOKEN` and `KOTA_FM_ENABLED=true` in the private Wispbyte environment. In `TEST_MODE=true`, the FM process starts only when `TEST_BOTS` includes `fm`, `radio`, or `all`.
+
+This is fault isolation, not a separate security boundary: all processes still share the same Wispbyte container, filesystem, CPU, and RAM quota. A container restart, host-level failure, or resource exhaustion can still affect every bot. The FM process must also shut down its own Discord voice client and FFmpeg child cleanly.
 
 ## Telegram Monitor (same Wispbyte application)
 
