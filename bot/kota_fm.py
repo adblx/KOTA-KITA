@@ -406,7 +406,8 @@ class RadioController:
                 "read_errors": 0, "voice_packets": 0, "voice_bytes": 0,
                 "send_errors": 0,
             }
-            diagnostic_audio = DiagnosticAudioSource(audio, self.audio_diag, key)
+            play_stats = self.audio_diag
+            diagnostic_audio = DiagnosticAudioSource(audio, play_stats, key)
             log.info(
                 "AUDIO-DIAG start %s: opus_loaded=%s connected=%s playing_before=%s "
                 "paused_before=%s volume=%.2f channel=%s.",
@@ -419,10 +420,10 @@ class RadioController:
                 log.info(
                     "AUDIO-DIAG end %s: pcm_frames=%s pcm_bytes=%s empty_reads=%s "
                     "read_errors=%s voice_packets=%s voice_bytes=%s send_errors=%s.",
-                    key, self.audio_diag.get("pcm_frames", 0), self.audio_diag.get("pcm_bytes", 0),
-                    self.audio_diag.get("empty_reads", 0), self.audio_diag.get("read_errors", 0),
-                    self.audio_diag.get("voice_packets", 0), self.audio_diag.get("voice_bytes", 0),
-                    self.audio_diag.get("send_errors", 0),
+                    key, play_stats.get("pcm_frames", 0), play_stats.get("pcm_bytes", 0),
+                    play_stats.get("empty_reads", 0), play_stats.get("read_errors", 0),
+                    play_stats.get("voice_packets", 0), play_stats.get("voice_bytes", 0),
+                    play_stats.get("send_errors", 0),
                 )
                 if error:
                     log.error("Stream playback error pada %s: %s", key, error)
