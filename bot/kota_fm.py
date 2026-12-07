@@ -1,0 +1,489 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+
+import discord
+
+ROOT = Path(__file__).resolve().parents[1]
+STATIONS_FILE = ROOT / "config" / "kota_fm_stations.json"
+VOICE_CHANNEL_ID = int(os.getenv("KOTA_FM_VOICE_CHANNEL_ID", "1578255816929312859"))
+IDLE_LEAVE_SECONDS = 60
+REJOIN_COOLDOWN_SECONDS = 120
+FFMPEG_PATH = os.getenv("KOTA_FM_FFMPEG_PATH", "ffmpeg")
+DEFAULT_VOLUME = 0.5
+MAX_VOLUME = 1.0
+MIN_VOLUME = 0.1
+
+logging.basicConfig(
+    level=os.getenv("KOTA_FM_LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s [KOTA-FM] %(message)s",
+)
+log = logging.getLogger("kota_fm")
+
+
+def load_stations(path: Path = STATIONS_FILE) -> dict[str, dict[str, str]]:
+    """Load trusted station URLs from the local config; never accept URLs from Discord."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Konfigurasi stasiun tidak bisa dibaca: {exc}") from exc
+
+    if not isinstance(data, dict) or not data:
+        raise RuntimeError("Daftar stasiun KOTA FM kosong atau formatnya salah.")
+
+    stations: dict[str, dict[str, str]] = {}
+    for key, station in data.items():
+        if not isinstance(key, str) or not key.replace("_", "").isalnum():
+            raise RuntimeError(f"ID stasiun tidak valid: {key!r}")
+        if not isinstance(station, dict):
+            raise RuntimeError(f"Data stasiun {key} harus berupa object.")
+
+        name = station.get("name")
+        stream_url = station.get("stream_url")
+        website = station.get("website", "")
+        if not isinstance(name, str) or not name.strip():
+            raise RuntimeError(f"Nama stasiun {key} tidak valid.")
+        if not isinstance(stream_url, str):
+            raise RuntimeError(f"URL stream {key} tidak valid.")
+
+        parsed = urlparse(stream_url)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+            raise RuntimeError(f"Stream {key} wajib memakai URL HTTPS yang valid.")
+        if website:
+            site = urlparse(website)
+            if site.scheme != "https" or not site.hostname:
+                raise RuntimeError(f"Website {key} harus memakai HTTPS.")
+
+        stations[key] = {
+            "name": name.strip(),
+            "stream_url": stream_url,
+            "website": website,
+        }
+
+    if len(stations) > 5:
+        raise RuntimeError("Maksimal lima tombol stasiun ditampilkan dalam satu panel.")
+    return stations
+
+
+def ffmpeg_options() -> dict[str, str]:
+    return {
+        "before_options": (
+            "-nostdin -reconnect 1 -reconnect_streamed 1 "
+            "-reconnect_delay_max 5 -rw_timeout 15000000"
+        ),
+        "options": "-vn -loglevel warning",
+    }
+
+
+class RadioController:
+    def __init__(self, client: discord.Client, stations: dict[str, dict[str, str]]):
+        self.client = client
+        self.stations = stations
+        self.voice_client: discord.VoiceClient | None = None
+        self.voice_channel: discord.VoiceChannel | None = None
+        self.panel_message: discord.Message | None = None
+        self.panel_view: RadioPanel | None = None
+        self.station_key: str | None = None
+        self.volume = DEFAULT_VOLUME
+        self.paused = False
+        self.leave_task: asyncio.Task | None = None
+        self.rejoin_task: asyncio.Task | None = None
+        self.cooldown_until = 0.0
+        self.lock = asyncio.Lock()
+        self.cooldown_notice_at = 0.0
+
+    def human_members(self) -> list[discord.Member]:
+        if self.voice_channel is None:
+            return []
+        return [member for member in self.voice_channel.members if not member.bot]
+
+    def is_member_in_radio_channel(self, member: discord.Member) -> bool:
+        return (
+            member.voice is not None
+            and member.voice.channel is not None
+            and member.voice.channel.id == VOICE_CHANNEL_ID
+        )
+
+    async def post_channel_message(self, content: str) -> None:
+        channel = self.client.get_partial_messageable(VOICE_CHANNEL_ID)
+        try:
+            await channel.send(content)
+        except (discord.HTTPException, discord.Forbidden):
+            log.exception("Gagal mengirim pesan ke chat voice channel.")
+
+    async def update_panel(self) -> None:
+        if self.panel_message is None or self.panel_view is None:
+            return
+        try:
+            await self.panel_message.edit(embed=self.make_embed(), view=self.panel_view)
+        except discord.NotFound:
+            self.panel_message = None
+        except discord.HTTPException:
+            log.exception("Gagal memperbarui panel radio.")
+
+    def make_embed(self) -> discord.Embed:
+        if self.station_key and self.station_key in self.stations:
+            station = self.stations[self.station_key]
+            current = f"**{station['name']}**"
+            if station.get("website"):
+                current += f"\n{station['website']}"
+        else:
+            current = "Belum ada stasiun yang diputar."
+
+        if self.paused:
+            status = "Dijeda"
+        elif self.voice_client and self.voice_client.is_playing():
+            status = "Sedang mengudara"
+        elif self.voice_client and self.voice_client.is_connected():
+            status = "Terhubung · pilih stasiun"
+        else:
+            status = "Menunggu member di voice channel"
+
+        embed = discord.Embed(
+            title="KOTA FM 📻",
+            description="**Your City, Your Sound**\nPilih stasiun dan nikmati siarannya bersama.",
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(name="Status", value=status, inline=True)
+        embed.add_field(name="Stasiun", value=current, inline=True)
+        embed.add_field(name="Volume", value=f"{round(self.volume * 100)}%", inline=True)
+        embed.set_footer(text="Kontrol hanya bisa digunakan member di voice channel KOTA FM.")
+        return embed
+
+    async def ensure_voice_connection(self) -> bool:
+        channel = self.client.get_channel(VOICE_CHANNEL_ID)
+        if not isinstance(channel, discord.VoiceChannel):
+            log.error("Voice channel KOTA FM %s tidak ditemukan.", VOICE_CHANNEL_ID)
+            return False
+
+        self.voice_channel = channel
+        if self.voice_client and self.voice_client.is_connected():
+            if self.voice_client.channel.id != channel.id:
+                await self.voice_client.move_to(channel)
+            return True
+
+        try:
+            self.voice_client = await channel.connect(timeout=20, reconnect=True)
+            log.info("Terhubung ke voice channel %s.", channel.id)
+            return True
+        except (discord.ClientException, discord.HTTPException, asyncio.TimeoutError):
+            log.exception("KOTA FM gagal masuk voice channel.")
+            self.voice_client = None
+            return False
+
+    async def join_and_post_panel(self) -> None:
+        async with self.lock:
+            if not self.human_members():
+                return
+            if time.monotonic() < self.cooldown_until:
+                return
+            if not await self.ensure_voice_connection():
+                return
+            if self.panel_message is None:
+                view = RadioPanel(self)
+                self.panel_view = view
+                try:
+                    self.panel_message = await self.client.get_partial_messageable(
+                        VOICE_CHANNEL_ID
+                    ).send(embed=self.make_embed(), view=view)
+                except (discord.HTTPException, discord.Forbidden):
+                    log.exception("Gagal membuat panel KOTA FM.")
+            await self.update_panel()
+
+    async def queue_join_after_cooldown(self) -> None:
+        if self.rejoin_task and not self.rejoin_task.done():
+            return
+
+        async def wait_then_join() -> None:
+            remaining = max(0.0, self.cooldown_until - time.monotonic())
+            await asyncio.sleep(remaining)
+            if self.human_members():
+                await self.join_and_post_panel()
+
+        self.rejoin_task = asyncio.create_task(wait_then_join(), name="kota-fm-rejoin")
+
+    async def member_joined(self) -> None:
+        if self.leave_task and not self.leave_task.done():
+            self.leave_task.cancel()
+            self.leave_task = None
+
+        if time.monotonic() < self.cooldown_until:
+            now = time.monotonic()
+            if now - self.cooldown_notice_at >= 10:
+                remaining = max(1, int(self.cooldown_until - now))
+                await self.post_channel_message(
+                    f"📻 KOTA FM sedang cooldown. Bot bisa masuk kembali sekitar {remaining} detik lagi."
+                )
+                self.cooldown_notice_at = now
+            await self.queue_join_after_cooldown()
+            return
+
+        await self.join_and_post_panel()
+
+    async def member_left_or_joined(self) -> None:
+        if self.human_members():
+            if self.leave_task and not self.leave_task.done():
+                self.leave_task.cancel()
+                self.leave_task = None
+            return
+
+        if self.voice_client and self.voice_client.is_connected():
+            if self.leave_task is None or self.leave_task.done():
+                self.leave_task = asyncio.create_task(
+                    self.leave_when_empty(), name="kota-fm-idle-leave"
+                )
+
+    async def leave_when_empty(self) -> None:
+        try:
+            await asyncio.sleep(IDLE_LEAVE_SECONDS)
+            if self.human_members():
+                return
+            await self.disconnect_and_cleanup(start_cooldown=True)
+        except asyncio.CancelledError:
+            raise
+
+    async def disconnect_and_cleanup(self, start_cooldown: bool) -> None:
+        async with self.lock:
+            if self.voice_client and self.voice_client.is_connected():
+                self.voice_client.stop()
+                try:
+                    await self.voice_client.disconnect(force=True)
+                except discord.HTTPException:
+                    log.exception("Gagal memutus koneksi voice KOTA FM.")
+            self.voice_client = None
+            self.station_key = None
+            self.paused = False
+
+            if self.panel_message:
+                try:
+                    await self.panel_message.delete()
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    log.warning("Panel KOTA FM tidak bisa dihapus atau sudah tidak ada.")
+            self.panel_message = None
+            self.panel_view = None
+
+            if start_cooldown:
+                self.cooldown_until = time.monotonic() + REJOIN_COOLDOWN_SECONDS
+                log.info("Cooldown masuk kembali aktif selama %s detik.", REJOIN_COOLDOWN_SECONDS)
+
+    async def play_station(self, key: str) -> tuple[bool, str]:
+        if key not in self.stations:
+            return False, "Stasiun tidak ditemukan."
+        if not self.voice_client or not self.voice_client.is_connected():
+            return False, "KOTA FM belum terhubung ke voice channel."
+
+        station = self.stations[key]
+        try:
+            self.voice_client.stop()
+            source = discord.FFmpegPCMAudio(
+                station["stream_url"],
+                executable=FFMPEG_PATH,
+                **ffmpeg_options(),
+            )
+            audio = discord.PCMVolumeTransformer(source, volume=self.volume)
+            self.voice_client.play(
+                audio,
+                after=lambda error: log.error("Stream playback error: %s", error)
+                if error else None,
+            )
+            self.station_key = key
+            self.paused = False
+            await self.update_panel()
+            log.info("Memutar stasiun %s.", key)
+            return True, f"Sekarang memutar **{station['name']}**."
+        except (discord.ClientException, discord.OpusNotLoaded, OSError):
+            log.exception("Gagal memulai stream stasiun %s.", key)
+            return False, "Stream gagal diputar. Coba tombol Refresh / Reconnect."
+
+    async def set_volume(self, delta: float) -> str:
+        self.volume = min(MAX_VOLUME, max(MIN_VOLUME, round(self.volume + delta, 2)))
+        source = self.voice_client.source if self.voice_client else None
+        if isinstance(source, discord.PCMVolumeTransformer):
+            source.volume = self.volume
+        await self.update_panel()
+        return f"Volume KOTA FM: **{round(self.volume * 100)}%**."
+
+    async def control(self, action: str) -> str:
+        if not self.voice_client or not self.voice_client.is_connected():
+            return "KOTA FM belum terhubung."
+
+        if action == "pause":
+            if self.voice_client.is_playing():
+                self.voice_client.pause()
+                self.paused = True
+                await self.update_panel()
+                return "Radio dijeda."
+            return "Tidak ada stream yang sedang diputar."
+
+        if action == "resume":
+            if self.voice_client.is_paused():
+                self.voice_client.resume()
+                self.paused = False
+                await self.update_panel()
+                return "Radio dilanjutkan."
+            return "Radio tidak sedang dijeda."
+
+        if action == "stop":
+            self.voice_client.stop()
+            self.station_key = None
+            self.paused = False
+            await self.update_panel()
+            return "Radio dihentikan. Bot tetap berada di voice channel."
+
+        if action == "refresh":
+            if not self.station_key:
+                return "Pilih stasiun terlebih dahulu."
+            ok, message = await self.play_station(self.station_key)
+            return message
+
+        return "Kontrol tidak dikenal."
+
+
+class RadioPanel(discord.ui.View):
+    def __init__(self, controller: RadioController):
+        super().__init__(timeout=None)
+        self.controller = controller
+
+        for key, station in controller.stations.items():
+            button = discord.ui.Button(
+                label=station["name"][:80],
+                style=discord.ButtonStyle.primary,
+                custom_id=f"kota_fm:station:{key}",
+                row=0,
+            )
+
+            async def station_callback(
+                interaction: discord.Interaction,
+                station_key: str = key,
+            ) -> None:
+                await self.handle(interaction, "station", station_key)
+
+            button.callback = station_callback
+            self.add_item(button)
+
+        controls = (
+            ("⏸ Pause", "pause", discord.ButtonStyle.secondary),
+            ("▶ Resume", "resume", discord.ButtonStyle.success),
+            ("⏹ Stop", "stop", discord.ButtonStyle.danger),
+            ("－ Volume", "volume_down", discord.ButtonStyle.secondary),
+            ("＋ Volume", "volume_up", discord.ButtonStyle.secondary),
+            ("↻ Refresh", "refresh", discord.ButtonStyle.secondary),
+        )
+        for index, (label, action, style) in enumerate(controls):
+            button = discord.ui.Button(
+                label=label,
+                style=style,
+                custom_id=f"kota_fm:control:{action}",
+                row=1 if index < 5 else 2,
+            )
+
+            async def control_callback(
+                interaction: discord.Interaction,
+                selected_action: str = action,
+            ) -> None:
+                await self.handle(interaction, selected_action)
+
+            button.callback = control_callback
+            self.add_item(button)
+
+    async def handle(
+        self,
+        interaction: discord.Interaction,
+        action: str,
+        station_key: str | None = None,
+    ) -> None:
+        member = interaction.user
+        if not isinstance(member, discord.Member) or not self.controller.is_member_in_radio_channel(member):
+            await interaction.response.send_message(
+                "Kamu harus berada di voice channel KOTA FM untuk memakai kontrol ini.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if action == "station":
+            ok, message = await self.controller.play_station(station_key or "")
+        elif action == "volume_up":
+            ok, message = True, await self.controller.set_volume(0.1)
+        elif action == "volume_down":
+            ok, message = True, await self.controller.set_volume(-0.1)
+        else:
+            message = await self.controller.control(action)
+            ok = not message.startswith(("KOTA FM belum", "Tidak ada", "Pilih stasiun"))
+        await interaction.followup.send(message, ephemeral=True)
+
+
+intents = discord.Intents.default()
+intents.voice_states = True
+client = discord.Client(intents=intents)
+stations = load_stations()
+controller = RadioController(client, stations)
+panel_registered = False
+
+
+@client.event
+async def on_ready() -> None:
+    global panel_registered
+    if not panel_registered:
+        client.add_view(RadioPanel(controller))
+        panel_registered = True
+    log.info("KOTA FM siap sebagai %s.", client.user)
+    channel = client.get_channel(VOICE_CHANNEL_ID)
+    if isinstance(channel, discord.VoiceChannel) and any(
+        not member.bot for member in channel.members
+    ):
+        await controller.member_joined()
+
+
+@client.event
+async def on_voice_state_update(
+    member: discord.Member,
+    before: discord.VoiceState,
+    after: discord.VoiceState,
+) -> None:
+    if client.user and member.id == client.user.id:
+        if before.channel and after.channel is None:
+            controller.voice_client = None
+            controller.cooldown_until = time.monotonic() + REJOIN_COOLDOWN_SECONDS
+            await controller.member_left_or_joined()
+            if controller.human_members():
+                await controller.queue_join_after_cooldown()
+        return
+
+    if member.bot:
+        return
+
+    entered = after.channel is not None and after.channel.id == VOICE_CHANNEL_ID
+    left = before.channel is not None and before.channel.id == VOICE_CHANNEL_ID
+
+    if entered:
+        await controller.member_joined()
+    elif left:
+        await controller.member_left_or_joined()
+
+
+async def main() -> None:
+    token = os.getenv("KOTA_FM_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("KOTA_FM_TOKEN belum diatur.")
+    try:
+        await client.start(token)
+    finally:
+        if controller.leave_task and not controller.leave_task.done():
+            controller.leave_task.cancel()
+        if controller.rejoin_task and not controller.rejoin_task.done():
+            controller.rejoin_task.cancel()
+        if controller.voice_client and controller.voice_client.is_connected():
+            controller.voice_client.stop()
+            await controller.voice_client.disconnect(force=True)
+        await client.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
