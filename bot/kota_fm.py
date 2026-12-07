@@ -139,9 +139,13 @@ class RadioController:
         self.cooldown_notice_at = 0.0
 
     def human_members(self) -> list[discord.Member]:
-        if self.voice_channel is None:
+        # Resolve the configured channel before checking its members. The first
+        # voice-state event can arrive before ensure_voice_connection() runs.
+        channel = self.voice_channel or self.client.get_channel(VOICE_CHANNEL_ID)
+        if not isinstance(channel, discord.VoiceChannel):
             return []
-        return [member for member in self.voice_channel.members if not member.bot]
+        self.voice_channel = channel
+        return [member for member in channel.members if not member.bot]
 
     def is_member_in_radio_channel(self, member: discord.Member) -> bool:
         return (
