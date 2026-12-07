@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import main
 
@@ -35,7 +36,7 @@ class KotaFMProcessIsolationTests(unittest.TestCase):
         self.assertNotIn("TELEGRAM_BOT_TOKEN", child)
 
     def test_kota_fm_is_disabled_by_default(self):
-        with unittest.mock.patch.dict("os.environ", {}, clear=True):
+        with patch.dict("os.environ", {}, clear=True):
             self.assertFalse(main.kota_fm_enabled())
 
     def test_kota_fm_can_be_enabled_explicitly(self):
