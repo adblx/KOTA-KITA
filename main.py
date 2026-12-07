@@ -448,7 +448,7 @@ def build_kota_fm_environment(environ: dict[str, str] | None = None) -> dict[str
     source = os.environ if environ is None else environ
     safe_runtime_keys = {
         "PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMP", "TEMP", "TMPDIR",
-        "SYSTEMROOT", "WINDIR", "VIRTUAL_ENV", "PYTHONUNBUFFERED",
+        "SYSTEMROOT", "WINDIR", "VIRTUAL_ENV", "PYTHONUNBUFFERED", "PYTHONPATH",
     }
     child_env = {
         key: value
