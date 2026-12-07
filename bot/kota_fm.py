@@ -66,8 +66,8 @@ def load_stations(path: Path = STATIONS_FILE) -> dict[str, dict[str, str]]:
             "website": website,
         }
 
-    if len(stations) > 5:
-        raise RuntimeError("Maksimal lima tombol stasiun ditampilkan dalam satu panel.")
+    if len(stations) > 15:
+        raise RuntimeError("Maksimal 15 stasiun bisa ditampilkan pada panel Discord.")
     return stations
 
 
@@ -350,12 +350,13 @@ class RadioPanel(discord.ui.View):
         super().__init__(timeout=None)
         self.controller = controller
 
-        for key, station in controller.stations.items():
+        station_rows = (len(controller.stations) + 4) // 5
+        for index, (key, station) in enumerate(controller.stations.items()):
             button = discord.ui.Button(
                 label=station["name"][:80],
                 style=discord.ButtonStyle.primary,
                 custom_id=f"kota_fm:station:{key}",
-                row=0,
+                row=index // 5,
             )
 
             async def station_callback(
@@ -380,7 +381,7 @@ class RadioPanel(discord.ui.View):
                 label=label,
                 style=style,
                 custom_id=f"kota_fm:control:{action}",
-                row=1 if index < 5 else 2,
+                row=station_rows + (index // 5),
             )
 
             async def control_callback(
