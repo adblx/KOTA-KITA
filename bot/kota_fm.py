@@ -247,6 +247,59 @@ class RadioController:
         connection = vc._connection
         original_transport_send = connection.send_packet
         original_packet_build = vc._get_voice_packet
+        voice_ws = getattr(connection, "ws", None)
+
+        def log_dave_state(event: str) -> None:
+            session = getattr(connection, "dave_session", None)
+            log.info(
+                "DAVE-DIAG %s: protocol=%s max_protocol=%s session=%s ready=%s "
+                "can_encrypt=%s pending=%s downgraded=%s.",
+                event,
+                getattr(connection, "dave_protocol_version", None),
+                getattr(connection, "max_dave_protocol_version", None),
+                type(session).__name__ if session is not None else None,
+                getattr(session, "ready", None),
+                getattr(connection, "can_encrypt", None),
+                dict(getattr(connection, "dave_pending_transitions", {}) or {}),
+                getattr(connection, "dave_downgraded", None),
+            )
+
+        if voice_ws is not None and not getattr(voice_ws, "_kota_fm_diag_wrapped", False):
+            original_received_message = voice_ws.received_message
+            original_received_binary = voice_ws.received_binary_message
+
+            async def tracked_received_message(message: dict) -> None:
+                opcode = message.get("op")
+                if opcode in (21, 22, 23, 24):
+                    log_dave_state(f"gateway-op-{opcode}-before")
+                try:
+                    await original_received_message(message)
+                except Exception:
+                    log.exception("DAVE-DIAG gagal memproses voice gateway opcode=%s.", opcode)
+                    raise
+                finally:
+                    if opcode in (21, 22, 23, 24):
+                        log_dave_state(f"gateway-op-{opcode}-after")
+
+            async def tracked_received_binary(message: bytes) -> None:
+                opcode = message[2] if len(message) > 2 else None
+                if opcode in (25, 26, 27, 28, 29, 30, 31):
+                    log_dave_state(f"mls-op-{opcode}-before")
+                try:
+                    await original_received_binary(message)
+                except Exception:
+                    log.exception("DAVE-DIAG gagal memproses voice binary opcode=%s.", opcode)
+                    raise
+                finally:
+                    if opcode in (25, 26, 27, 28, 29, 30, 31):
+                        log_dave_state(f"mls-op-{opcode}-after")
+
+            voice_ws.received_message = tracked_received_message
+            voice_ws.received_binary_message = tracked_received_binary
+            voice_ws._kota_fm_diag_wrapped = True
+            log_dave_state("voice-websocket-hook-installed")
+        else:
+            log.warning("DAVE-DIAG voice websocket belum tersedia saat diagnostik dipasang.")
 
         def tracked_transport_send(packet: bytes) -> None:
             stats = self.audio_diag
@@ -284,7 +337,8 @@ class RadioController:
                         "AUDIO-DIAG Discord send: input_packets=%s input_bytes=%s "
                         "packet_builds=%s packet_build_errors=%s transport_packets=%s "
                         "transport_errors=%s send_errors=%s encoder=%s mode=%s "
-                        "voice_ws_latency=%.3fs dave_session=%s can_encrypt=%s.",
+                        "voice_ws_latency=%.3fs dave_session=%s can_encrypt=%s "
+                        "dave_protocol=%s dave_ready=%s dave_pending=%s.",
                         stats["voice_packets"], stats["voice_bytes"],
                         stats.get("packet_builds", 0), stats.get("packet_build_errors", 0),
                         stats.get("transport_packets", 0), stats.get("transport_errors", 0),
@@ -292,6 +346,9 @@ class RadioController:
                         getattr(connection, "mode", None),
                         getattr(ws, "latency", float("inf")),
                         dave is not None, getattr(connection, "can_encrypt", None),
+                        getattr(connection, "dave_protocol_version", None),
+                        getattr(dave, "ready", None),
+                        dict(getattr(connection, "dave_pending_transitions", {}) or {}),
                     )
             except Exception:
                 stats["send_errors"] = stats.get("send_errors", 0) + 1
