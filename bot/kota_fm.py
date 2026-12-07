@@ -244,6 +244,32 @@ class RadioController:
         if not vc or self._diagnostic_voice_client is vc:
             return
         original_send = vc.send_audio_packet
+        connection = vc._connection
+        original_transport_send = connection.send_packet
+        original_packet_build = vc._get_voice_packet
+
+        def tracked_transport_send(packet: bytes) -> None:
+            stats = self.audio_diag
+            try:
+                original_transport_send(packet)
+                stats["transport_packets"] = stats.get("transport_packets", 0) + 1
+                stats["transport_bytes"] = stats.get("transport_bytes", 0) + len(packet)
+            except Exception:
+                stats["transport_errors"] = stats.get("transport_errors", 0) + 1
+                log.exception("AUDIO-DIAG transport UDP gagal menerima paket untuk dikirim.")
+                raise
+
+        def tracked_packet_build(data: bytes) -> bytes:
+            stats = self.audio_diag
+            try:
+                packet = original_packet_build(data)
+                stats["packet_builds"] = stats.get("packet_builds", 0) + 1
+                stats["packet_bytes"] = stats.get("packet_bytes", 0) + len(packet)
+                return packet
+            except Exception:
+                stats["packet_build_errors"] = stats.get("packet_build_errors", 0) + 1
+                log.exception("AUDIO-DIAG gagal membentuk/enkripsi paket voice (RTP/DAVE).")
+                raise
 
         def tracked_send(data: bytes, *, encode: bool = True) -> None:
             stats = self.audio_diag
@@ -252,15 +278,28 @@ class RadioController:
                 stats["voice_packets"] = stats.get("voice_packets", 0) + 1
                 stats["voice_bytes"] = stats.get("voice_bytes", 0) + len(data)
                 if stats["voice_packets"] % 500 == 0:
+                    ws = getattr(connection, "ws", None)
+                    dave = getattr(connection, "dave_session", None)
                     log.info(
-                        "AUDIO-DIAG Discord send: packets=%s input_bytes=%s errors=%s.",
-                        stats["voice_packets"], stats["voice_bytes"], stats["send_errors"],
+                        "AUDIO-DIAG Discord send: input_packets=%s input_bytes=%s "
+                        "packet_builds=%s packet_build_errors=%s transport_packets=%s "
+                        "transport_errors=%s send_errors=%s encoder=%s mode=%s "
+                        "voice_ws_latency=%.3fs dave_session=%s can_encrypt=%s.",
+                        stats["voice_packets"], stats["voice_bytes"],
+                        stats.get("packet_builds", 0), stats.get("packet_build_errors", 0),
+                        stats.get("transport_packets", 0), stats.get("transport_errors", 0),
+                        stats["send_errors"], type(getattr(vc, "encoder", None)).__name__,
+                        getattr(connection, "mode", None),
+                        getattr(ws, "latency", float("inf")),
+                        dave is not None, getattr(connection, "can_encrypt", None),
                     )
             except Exception:
                 stats["send_errors"] = stats.get("send_errors", 0) + 1
-                log.exception("AUDIO-DIAG gagal mengirim paket audio ke Discord.")
+                log.exception("AUDIO-DIAG gagal memproses paket audio Discord.")
                 raise
 
+        connection.send_packet = tracked_transport_send
+        vc._get_voice_packet = tracked_packet_build
         vc.send_audio_packet = tracked_send
         self._diagnostic_voice_client = vc
         log.info(
@@ -404,7 +443,9 @@ class RadioController:
             self.audio_diag = {
                 "pcm_frames": 0, "pcm_bytes": 0, "empty_reads": 0,
                 "read_errors": 0, "voice_packets": 0, "voice_bytes": 0,
-                "send_errors": 0,
+                "send_errors": 0, "packet_builds": 0, "packet_bytes": 0,
+                "packet_build_errors": 0, "transport_packets": 0,
+                "transport_bytes": 0, "transport_errors": 0,
             }
             play_stats = self.audio_diag
             diagnostic_audio = DiagnosticAudioSource(audio, play_stats, key)
@@ -437,6 +478,14 @@ class RadioController:
                 )
 
             self.voice_client.play(diagnostic_audio, after=after_playback)
+            log.info(
+                "AUDIO-DIAG encoder ready: encoder=%s opus_loaded_after_play=%s "
+                "voice_connected=%s mode=%s secret_key_len=%s.",
+                type(getattr(self.voice_client, "encoder", None)).__name__,
+                discord.opus.is_loaded(), self.voice_client.is_connected(),
+                getattr(self.voice_client._connection, "mode", None),
+                len(getattr(self.voice_client, "secret_key", []) or []),
+            )
             self.station_key = key
             self.paused = False
             await self.update_panel()
