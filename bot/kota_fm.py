@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import subprocess
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -15,7 +16,7 @@ STATIONS_FILE = ROOT / "config" / "kota_fm_stations.json"
 VOICE_CHANNEL_ID = int(os.getenv("KOTA_FM_VOICE_CHANNEL_ID", "1578255816929312859"))
 IDLE_LEAVE_SECONDS = 60
 REJOIN_COOLDOWN_SECONDS = 120
-FFMPEG_PATH = os.getenv("KOTA_FM_FFMPEG_PATH", "ffmpeg")
+FFMPEG_PATH = os.getenv("KOTA_FM_FFMPEG_PATH", "").strip()
 DEFAULT_VOLUME = 0.5
 MAX_VOLUME = 1.0
 MIN_VOLUME = 0.1
@@ -69,6 +70,40 @@ def load_stations(path: Path = STATIONS_FILE) -> dict[str, dict[str, str]]:
     if len(stations) > 15:
         raise RuntimeError("Maksimal 15 stasiun bisa ditampilkan pada panel Discord.")
     return stations
+
+
+def resolve_ffmpeg_path() -> str:
+    """Use an explicit executable override or the FFmpeg binary bundled by imageio-ffmpeg."""
+    configured_path = FFMPEG_PATH
+    if configured_path:
+        executable = configured_path
+        source = "KOTA_FM_FFMPEG_PATH"
+    else:
+        try:
+            import imageio_ffmpeg
+            executable = imageio_ffmpeg.get_ffmpeg_exe()
+        except (ImportError, RuntimeError, OSError) as exc:
+            raise RuntimeError(
+                "FFmpeg tidak tersedia. Pastikan dependency imageio-ffmpeg terpasang."
+            ) from exc
+        source = "imageio-ffmpeg"
+
+    try:
+        result = subprocess.run(
+            [executable, "-version"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(
+            f"FFmpeg tidak bisa dijalankan dari {executable!r} ({source})."
+        ) from exc
+
+    version = result.stdout.splitlines()[0] if result.stdout else "versi tidak diketahui"
+    log.info("FFmpeg ditemukan melalui %s: %s (%s).", source, executable, version)
+    return executable
 
 
 def ffmpeg_options() -> dict[str, str]:
@@ -470,6 +505,8 @@ async def on_voice_state_update(
 
 
 async def main() -> None:
+    global FFMPEG_PATH
+    FFMPEG_PATH = resolve_ffmpeg_path()
     token = os.getenv("KOTA_FM_TOKEN", "").strip()
     if not token:
         raise RuntimeError("KOTA_FM_TOKEN belum diatur.")
