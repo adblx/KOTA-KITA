@@ -4,8 +4,10 @@ import asyncio
 import importlib
 import logging
 import os
+import signal
 import shutil
 import sqlite3
+import sys
 import tempfile
 import uuid
 import zipfile
@@ -430,6 +432,148 @@ async def supervise_telegram_monitor() -> None:
         await asyncio.sleep(30)
 
 
+KOTA_FM_RETRY_MAX_SECONDS = 300
+KOTA_FM_RETRY_BASE_SECONDS = 5
+KOTA_FM_MISSING_CONFIG_RETRY_SECONDS = 60
+
+
+def kota_fm_enabled() -> bool:
+    return os.getenv("KOTA_FM_ENABLED", "false").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
+def build_kota_fm_environment(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """Pass only KOTA FM settings and non-secret runtime essentials to its child."""
+    source = os.environ if environ is None else environ
+    safe_runtime_keys = {
+        "PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMP", "TEMP", "TMPDIR",
+        "SYSTEMROOT", "WINDIR", "VIRTUAL_ENV", "PYTHONUNBUFFERED",
+    }
+    child_env = {
+        key: value
+        for key, value in source.items()
+        if key in safe_runtime_keys or key.startswith("KOTA_FM_")
+    }
+    child_env["PYTHONUNBUFFERED"] = "1"
+    existing_pythonpath = child_env.get("PYTHONPATH", "")
+    child_env["PYTHONPATH"] = (
+        str(ROOT) if not existing_pythonpath
+        else os.pathsep.join((str(ROOT), existing_pythonpath))
+    )
+    return child_env
+
+
+async def wait_for_kota_fm_retry(
+    shutdown_event: asyncio.Event,
+    delay: int,
+) -> None:
+    try:
+        await asyncio.wait_for(shutdown_event.wait(), timeout=delay)
+    except TimeoutError:
+        pass
+
+
+async def stop_kota_fm_process(process: asyncio.subprocess.Process) -> None:
+    """Stop the FM child gracefully, then force-kill it if it ignores shutdown."""
+    if process.returncode is not None:
+        return
+
+    try:
+        if os.name == "posix":
+            os.killpg(process.pid, signal.SIGTERM)
+        else:
+            process.terminate()
+    except ProcessLookupError:
+        return
+
+    try:
+        await asyncio.wait_for(process.wait(), timeout=10)
+    except TimeoutError:
+        try:
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+        except ProcessLookupError:
+            pass
+        await process.wait()
+
+
+async def supervise_kota_fm_process(shutdown_event: asyncio.Event) -> None:
+    """Run KOTA FM in its own OS process; never share the four-bot event loop."""
+    attempt = 0
+    module_path = ROOT / "bot" / "kota_fm.py"
+
+    while not shutdown_event.is_set():
+        if not kota_fm_enabled():
+            logging.info("KOTA FM dinonaktifkan melalui KOTA_FM_ENABLED.")
+            return
+
+        if not os.getenv("KOTA_FM_TOKEN", "").strip():
+            logging.error(
+                "KOTA FM belum dijalankan: KOTA_FM_TOKEN belum diisi. "
+                "Empat bot utama tetap berjalan."
+            )
+            await wait_for_kota_fm_retry(
+                shutdown_event, KOTA_FM_MISSING_CONFIG_RETRY_SECONDS
+            )
+            continue
+
+        if not module_path.is_file():
+            logging.info(
+                "KOTA FM menunggu bot/kota_fm.py; proses radio belum dibuat. "
+                "Empat bot utama tetap berjalan."
+            )
+            await wait_for_kota_fm_retry(
+                shutdown_event, KOTA_FM_MISSING_CONFIG_RETRY_SECONDS
+            )
+            continue
+
+        started_at = asyncio.get_running_loop().time()
+        process = None
+        try:
+            process = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "bot.kota_fm",
+                cwd=str(ROOT),
+                env=build_kota_fm_environment(),
+                start_new_session=(os.name == "posix"),
+            )
+            logging.info(
+                "KOTA FM berjalan sebagai proses terpisah (PID=%s).",
+                process.pid,
+            )
+            return_code = await process.wait()
+            logging.warning(
+                "Proses KOTA FM berhenti (exit_code=%s). "
+                "Bot utama tidak ikut dihentikan.",
+                return_code,
+            )
+        except asyncio.CancelledError:
+            if process is not None:
+                await stop_kota_fm_process(process)
+            raise
+        except Exception:
+            logging.exception(
+                "KOTA FM gagal dijalankan; hanya proses KOTA FM yang akan dicoba ulang."
+            )
+
+        if shutdown_event.is_set():
+            return
+
+        if asyncio.get_running_loop().time() - started_at >= 300:
+            attempt = 0
+        delay = min(
+            KOTA_FM_RETRY_BASE_SECONDS * (2 ** min(attempt, 6)),
+            KOTA_FM_RETRY_MAX_SECONDS,
+        )
+        attempt += 1
+        logging.warning("KOTA FM akan dicoba kembali dalam %s detik.", delay)
+        await wait_for_kota_fm_retry(shutdown_event, delay)
+
+
 async def main() -> None:
     await asyncio.to_thread(prepare_primary_database)
     labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
@@ -439,7 +583,7 @@ async def main() -> None:
         if "all" in TEST_BOTS:
             selected_labels = labels
         else:
-            unknown_bots = TEST_BOTS - BOT_TEST_NAMES.keys()
+            unknown_bots = TEST_BOTS - BOT_TEST_NAMES.keys() - {"fm", "radio"}
             if unknown_bots:
                 logging.error(
                     "TEST_BOTS berisi nama tidak dikenal: %s. "
@@ -469,6 +613,17 @@ async def main() -> None:
         )
         for label in selected_labels
     ]
+
+    run_kota_fm = kota_fm_enabled() and (
+        not TEST_MODE or bool(TEST_BOTS & {"all", "fm", "radio"})
+    )
+    if run_kota_fm:
+        tasks.append(
+            asyncio.create_task(
+                supervise_kota_fm_process(shutdown_event),
+                name="process-supervisor:kota-fm",
+            )
+        )
 
     backup_task = asyncio.create_task(backup_loop(), name="daily-backup")
     telegram_task = asyncio.create_task(
