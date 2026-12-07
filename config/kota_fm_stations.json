@@ -1,0 +1,27 @@
+{
+  "KOTA_POP": {
+    "name": "KOTA POP",
+    "stream_url": "https://stream.rcs.revma.com/h77wwp48kxcwv",
+    "website": "https://www.pramborsfm.com/"
+  },
+  "KOTA_HITS": {
+    "name": "KOTA HITS",
+    "stream_url": "https://ic.mari.co.id:8443/genfm",
+    "website": "https://www.genfm.co.id/"
+  },
+  "KOTA_RELAX": {
+    "name": "KOTA RELAX",
+    "stream_url": "https://live.suarasalira.com/listen/suarasalira/stream",
+    "website": "https://suarasalira.com/"
+  },
+  "KOTA_ROCK": {
+    "name": "KOTA ROCK",
+    "stream_url": "https://n08.radiojar.com/7csmg90fuqruv",
+    "website": "https://hardrockfm.com/"
+  },
+  "KOTA_NOSTALGIA": {
+    "name": "KOTA NOSTALGIA",
+    "stream_url": "https://stream.zeno.fm/d16n50mkzhhvv",
+    "website": "https://sbfmparepare.radio12345.com/"
+  }
+}

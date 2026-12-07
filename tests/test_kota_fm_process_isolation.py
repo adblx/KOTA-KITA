@@ -40,7 +40,7 @@ class KotaFMProcessIsolationTests(unittest.TestCase):
             self.assertFalse(main.kota_fm_enabled())
 
     def test_kota_fm_can_be_enabled_explicitly(self):
-        with unittest.mock.patch.dict("os.environ", {"KOTA_FM_ENABLED": "true"}):
+        with patch.dict("os.environ", {"KOTA_FM_ENABLED": "true"}):
             self.assertTrue(main.kota_fm_enabled())
 
 

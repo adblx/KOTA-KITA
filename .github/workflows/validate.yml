@@ -64,7 +64,7 @@ jobs:
           packages = {
               "kota-kita-discord-runtime.zip": (
                   "main.py", "requirements.txt", "env.example", "README.md",
-                  "bot", "ai_workers", "assets",
+                  "bot", "ai_workers", "assets", "config",
               ),
               "kota-kita-telegram-monitor.zip": (
                   "bot/telegram_monitor.py", "requirements-telegram-monitor.txt",
