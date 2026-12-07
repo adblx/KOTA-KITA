@@ -26,7 +26,7 @@ class KotaFMStationConfigTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 load_stations(path)
 
-    def test_rejects_more_than_five_station_buttons(self):
+    def test_rejects_more_than_fifteen_station_buttons(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "stations.json"
             data = {
@@ -35,7 +35,7 @@ class KotaFMStationConfigTests(unittest.TestCase):
                     "stream_url": f"https://radio{index}.example.com/live",
                     "website": f"https://radio{index}.example.com",
                 }
-                for index in range(6)
+                for index in range(16)
             }
             path.write_text(json.dumps(data), encoding="utf-8")
             with self.assertRaises(RuntimeError):
