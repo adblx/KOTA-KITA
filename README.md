@@ -18,20 +18,27 @@ The runtime package intentionally excludes `.env`, `data/`, legacy state files, 
 
 The four existing Discord bots run under independent asyncio supervisors in the main Python process. A bot-level failure restarts only that bot, but a full process crash or event-loop stall can still affect all four.
 
-## KOTA FM process isolation (same Wispbyte application)
+## KOTA FM radio (same Wispbyte application)
 
-KOTA FM is designed to run as a child OS process launched and monitored by `main.py`. It uses the same Wispbyte application and installed dependencies; no second hosting plan is required. A KOTA FM process crash is retried with bounded backoff and does not cancel the four existing bot tasks.
+KOTA FM is a fifth Discord bot launched as a child OS process by `main.py`. It uses the same Wispbyte application and Python dependencies; no second hosting plan is needed. A KOTA FM process crash is retried with bounded backoff and does not cancel the four existing bot tasks.
 
-The launcher passes the child only non-secret runtime essentials and variables prefixed with `KOTA_FM_`; the four existing Discord tokens and AI/backup credentials are not copied into the child environment. On POSIX hosts, KOTA FM starts in its own process session and shutdown first sends SIGTERM, then SIGKILL after a 10-second grace period.
+The child receives only runtime essentials and `KOTA_FM_*` variables. The four existing bot tokens, AI keys, backup keys, and Telegram credentials are not copied into its environment. On POSIX hosts, KOTA FM runs in its own process session; shutdown sends SIGTERM first and SIGKILL after a 10-second grace period.
 
-To keep the feature dormant until the radio bot implementation is ready, leave these values as shown in `env.example`:
-- `KOTA_FM_ENABLED=false`
-- `KOTA_FM_TOKEN=`
+### Configure KOTA FM
+
+Keep the bot disabled until its dedicated Discord application token and FFmpeg executable are ready:
+- `KOTA_FM_ENABLED=false` (change to `true` only when ready)
+- `KOTA_FM_TOKEN=` (dedicated token for the fifth bot; never reuse another bot token)
 - `KOTA_FM_VOICE_CHANNEL_ID=1578255816929312859`
+- `KOTA_FM_FFMPEG_PATH=ffmpeg` (the FFmpeg executable must exist on the Wispbyte host)
 
-When `bot/kota_fm.py` is added, set `KOTA_FM_TOKEN` and `KOTA_FM_ENABLED=true` in the private Wispbyte environment. In `TEST_MODE=true`, the FM process starts only when `TEST_BOTS` includes `fm`, `radio`, or `all`.
+The bot automatically joins when a human enters the configured voice channel, posts its button panel in the voice-channel chat, and deletes that panel after the room has been empty for 60 seconds. After leaving, it waits 120 seconds before rejoining. During cooldown, members receive a notice. The panel supports station selection, pause, resume, stop, volume, and refresh/reconnect. Only members currently in the configured voice channel can use its controls.
 
-This is fault isolation, not a separate security boundary: all processes still share the same Wispbyte container, filesystem, CPU, and RAM quota. A container restart, host-level failure, or resource exhaustion can still affect every bot. The FM process must also shut down its own Discord voice client and FFmpeg child cleanly.
+Station definitions and HTTPS stream URLs live in `config/kota_fm_stations.json`; up to 15 stations can be added without changing Python code. The initial stream URLs are external broadcaster/directory streams and can change or become unavailable; test each stream from Wispbyte before enabling the bot. The bot does not accept arbitrary stream URLs from Discord messages or buttons.
+
+In `TEST_MODE=true`, the FM process starts only when `TEST_BOTS` includes `fm`, `radio`, or `all`.
+
+This is process-level fault isolation, not a separate security boundary: all processes still share the same Wispbyte container, filesystem, CPU, and RAM quota. A container restart, host-level failure, or resource exhaustion can still affect every bot. PyNaCl is already included in `requirements.txt`; FFmpeg itself is a system executable and is not installed by pip.
 
 ## Telegram Monitor (same Wispbyte application)
 
