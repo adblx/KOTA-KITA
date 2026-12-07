@@ -100,22 +100,29 @@ class BackupSecurityTests(unittest.TestCase):
                 patch.object(drive_backup.config, "DRIVE_FOLDER_ID", "folder"),
                 patch.object(drive_backup, "_access_token", return_value="access"),
                 patch.object(drive_backup, "ensure_backup_folders", return_value={"DATABASE_UTAMA": "folder"}),
-                patch.object(drive_backup.requests, "post", return_value=response) as post,
+                patch.object(
+                    drive_backup.requests, "post",
+                    return_value=Mock(ok=True, headers={"Location": "https://upload.invalid/session"}),
+                ) as post,
+                patch.object(
+                    drive_backup.requests, "put",
+                    return_value=Mock(ok=True, json=Mock(return_value={"id": "drive-file-id"})),
+                ) as put,
                 patch.object(
                     drive_backup.requests, "get",
-                    return_value=Mock(iter_content=Mock(return_value=[content])),
+                    return_value=Mock(
+                        iter_content=Mock(return_value=[content]),
+                        raise_for_status=Mock(),
+                    ),
                 ) as get,
             ):
                 result = drive_backup.upload_file(str(source))
             self.assertEqual(result["id"], "drive-file-id")
-            self.assertEqual(get.call_args.kwargs["params"]["supportsAllDrives"], "true")
-            kwargs = post.call_args.kwargs
-            self.assertNotIsInstance(kwargs["data"], (bytes, bytearray))
-            uploaded = b"".join(kwargs["data"])
-            self.assertIn(content, uploaded)
-            self.assertEqual(
-                int(kwargs["headers"]["Content-Length"]), len(uploaded)
-            )
+            self.assertEqual(post.call_args.kwargs["params"]["supportsAllDrives"], "true")
+            self.assertEqual(put.call_args.args[0], "https://upload.invalid/session")
+            self.assertTrue(hasattr(put.call_args.kwargs["data"], "read"))
+            self.assertEqual(put.call_args.kwargs["headers"]["Content-Length"], str(len(content)))
+            self.assertEqual(get.call_args.kwargs["params"], {"alt": "media"})
 
     def test_drive_backup_listing_supports_shared_drives(self):
         from unittest.mock import Mock

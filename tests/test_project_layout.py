@@ -11,10 +11,10 @@ class ProjectLayoutTests(unittest.TestCase):
         self.assertEqual(telegram_monitor.ROOT, ROOT)
         self.assertEqual(telegram_monitor.DB_PATH.parent, ROOT / "data")
 
-    def test_legacy_state_and_diagnostic_scripts_are_in_expected_folders(self):
+    def test_runtime_state_is_not_committed_and_diagnostic_scripts_are_in_expected_folders(self):
         for path in (
-            ROOT / "json" / "violations.json",
-            ROOT / "json" / "pending_punishments.json",
+            ROOT / "json" / "violations.example.json",
+            ROOT / "json" / "pending_punishments.example.json",
             ROOT / "db" / "check_database.py",
             ROOT / "db" / "check_db_details.py",
             ROOT / "db" / "check_db_queries.py",
@@ -22,6 +22,9 @@ class ProjectLayoutTests(unittest.TestCase):
             ROOT / "bot" / "telegram_monitor.py",
         ):
             self.assertTrue(path.is_file(), str(path))
+
+        self.assertFalse((ROOT / "json" / "violations.json").exists())
+        self.assertFalse((ROOT / "json" / "pending_punishments.json").exists())
 
 
 if __name__ == "__main__":
