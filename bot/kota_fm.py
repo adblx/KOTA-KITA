@@ -244,9 +244,9 @@ class RadioController:
         if not vc or self._diagnostic_voice_client is vc:
             return
         original_send = vc.send_audio_packet
-        stats = self.audio_diag
 
         def tracked_send(data: bytes, *, encode: bool = True) -> None:
+            stats = self.audio_diag
             try:
                 original_send(data, encode=encode)
                 stats["voice_packets"] = stats.get("voice_packets", 0) + 1
