@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
+import urllib.request
 import logging
 import os
 import signal
@@ -134,6 +136,48 @@ def create_bot(label: str, restarting: bool = False):
     return client, token, module
 
 
+async def register_control_center_bot(label: str) -> None:
+    """Register this bot's public identity; never send its Discord token."""
+    api_url = os.getenv("CONTROL_CENTER_API_URL", "").strip().rstrip("/")
+    registry_token = os.getenv("CONTROL_CENTER_BOT_REGISTRY_TOKEN", "").strip()
+    if not api_url or not registry_token:
+        return
+
+    payload = json.dumps(
+        {"key": label.lower().replace(" ", "_"), "name": label}
+    ).encode("utf-8")
+    request = urllib.request.Request(
+        f"{api_url}/api/bots/register",
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "X-Bot-Registry-Token": registry_token,
+        },
+        method="POST",
+    )
+
+    try:
+        def send_registration() -> int:
+            with urllib.request.urlopen(request, timeout=4) as response:
+                return response.status
+
+        status = await asyncio.to_thread(send_registration)
+        if 200 <= status < 300:
+            logging.info("Bot %s terdaftar di KOTA KITA Control Center.", label)
+        else:
+            logging.warning(
+                "Registry Control Center menolak %s (HTTP %s); bot tetap berjalan.",
+                label,
+                status,
+            )
+    except Exception as exc:
+        logging.warning(
+            "Gagal mendaftarkan %s ke Control Center (%s); bot tetap berjalan.",
+            label,
+            type(exc).__name__,
+        )
+
+
 def connect_live_clients(label: str, client) -> None:
     """Keep Manager's destination picker pointed at Marketing's live cache."""
     if label == "AI Marketing":
@@ -200,6 +244,7 @@ async def supervise_bot(label: str) -> None:
             restarting = True
             continue
 
+        await register_control_center_bot(label)
         ACTIVE_TOKENS[label] = token
         ACTIVE_CLIENTS[label] = client
         started_at = loop.time()
