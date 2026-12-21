@@ -10,6 +10,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 
@@ -26,13 +27,18 @@ _started = False
 _start_lock = threading.Lock()
 
 
+@contextmanager
 def _db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(DB_PATH, timeout=15)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
     con.execute("PRAGMA busy_timeout=15000")
-    return con
+    try:
+        with con:
+            yield con
+    finally:
+        con.close()
 
 
 def _init_db():
@@ -186,6 +192,7 @@ def setup_bootstrap():
     if len(password) < 8 or len(password) > 128:
         return _json_error("Password harus 8–128 karakter.", 400)
     with _db() as con:
+        con.execute("BEGIN IMMEDIATE")
         exists = con.execute("SELECT 1 FROM cc_accounts WHERE role='Owner' LIMIT 1").fetchone()
         if exists:
             return _json_error("Owner pertama sudah dibuat. Gunakan login Owner.", 409)
