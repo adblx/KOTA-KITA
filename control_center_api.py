@@ -71,9 +71,72 @@ def _init_db():
         """)
         con.execute("CREATE INDEX IF NOT EXISTS idx_cc_sessions_account ON cc_sessions(account_id)")
 
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS cc_setup_sessions (
+                token_hash TEXT PRIMARY KEY,
+                expires_at INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+        """)
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS cc_diagnostic_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                level TEXT NOT NULL,
+                source TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                code TEXT NOT NULL,
+                message TEXT NOT NULL,
+                endpoint TEXT NOT NULL DEFAULT '',
+                scope TEXT NOT NULL DEFAULT 'system'
+            )
+        """)
+        con.execute("CREATE INDEX IF NOT EXISTS idx_cc_diagnostic_created ON cc_diagnostic_logs(id DESC)")
+
 
 def _json_error(message: str, status: int):
     return jsonify({"ok": False, "error": message}), status
+
+_setup_attempts = {}
+_SETUP_SESSION_TTL = 2 * 60 * 60
+
+
+def _record_diagnostic(level, source, operation, code, message, endpoint="", scope="system"):
+    safe_message = str(message)[:500]
+    safe_endpoint = str(endpoint).split("?", 1)[0][:200]
+    try:
+        with _db() as con:
+            con.execute("""
+                INSERT INTO cc_diagnostic_logs(level,source,operation,code,message,endpoint,scope)
+                VALUES(?,?,?,?,?,?,?)
+            """, (str(level)[:12], str(source)[:24], str(operation)[:64],
+                  str(code)[:64], safe_message, safe_endpoint, str(scope)[:16]))
+    except Exception:
+        app.logger.exception("Failed to persist Control Center diagnostic event")
+
+
+def _setup_session_valid(token):
+    if not token or len(token) > 4096:
+        return False
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    with _db() as con:
+        row = con.execute(
+            "SELECT expires_at FROM cc_setup_sessions WHERE token_hash=?", (digest,)
+        ).fetchone()
+        return bool(row and row["expires_at"] >= int(time.time()))
+
+
+def _diagnostic_access():
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        return None
+    token = auth[7:].strip()
+    account = _current_account()
+    if account and account["role"] in {"Owner", "Developer"}:
+        return account["role"]
+    if _setup_session_valid(token):
+        return "Setup"
+    return None
 
 
 def _secret(con):
@@ -176,6 +239,79 @@ def setup_status():
     with _db() as con:
         count = con.execute("SELECT COUNT(*) FROM cc_accounts WHERE role='Owner'").fetchone()[0]
     return jsonify({"ok": True, "owner_exists": count > 0, "setup_available": count == 0 and bool(SETUP_PIN)})
+
+
+@app.post("/api/v1/setup/session")
+def setup_session():
+    if not SETUP_PIN:
+        return _json_error("CONTROL_CENTER_SETUP_PIN belum diatur di environment server.", 503)
+    now = int(time.time())
+    client = request.remote_addr or "unknown"
+    attempts = _setup_attempts.get(client, [])
+    attempts = [stamp for stamp in attempts if now - stamp < 900]
+    if len(attempts) >= 5:
+        _setup_attempts[client] = attempts
+        _record_diagnostic("warning", "auth", "setup_session", "SETUP_RATE_LIMIT",
+                           "Terlalu banyak percobaan PIN Setup.", scope="setup")
+        return _json_error("Terlalu banyak percobaan. Coba lagi 15 menit kemudian.", 429)
+    body = request.get_json(silent=True) or {}
+    if not hmac.compare_digest(str(body.get("setup_pin", "")), SETUP_PIN):
+        attempts.append(now)
+        _setup_attempts[client] = attempts
+        _record_diagnostic("warning", "auth", "setup_session", "SETUP_PIN_INVALID",
+                           "PIN Setup tidak valid.", scope="setup")
+        return _json_error("PIN Setup tidak valid.", 401)
+    _setup_attempts.pop(client, None)
+    token = secrets.token_urlsafe(40)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    with _db() as con:
+        con.execute("INSERT INTO cc_setup_sessions(token_hash,expires_at,created_at) VALUES(?,?,?)",
+                    (digest, now + _SETUP_SESSION_TTL, now))
+    _record_diagnostic("info", "auth", "setup_session", "SETUP_AUTH_OK",
+                       "Sesi Setup berhasil dibuka.", scope="setup")
+    return jsonify({"ok": True, "token": token, "expires_in": _SETUP_SESSION_TTL})
+
+
+@app.get("/api/v1/diagnostics")
+def diagnostics_list():
+    access = _diagnostic_access()
+    if not access:
+        return _json_error("Akses log diagnostik ditolak.", 403)
+    limit = min(200, max(1, request.args.get("limit", default=100, type=int)))
+    with _db() as con:
+        if access == "Setup":
+            rows = con.execute("""
+                SELECT id,created_at,level,source,operation,code,message,endpoint
+                FROM cc_diagnostic_logs WHERE scope='setup' OR source='client'
+                ORDER BY id DESC LIMIT ?
+            """, (limit,)).fetchall()
+        else:
+            rows = con.execute("""
+                SELECT id,created_at,level,source,operation,code,message,endpoint
+                FROM cc_diagnostic_logs ORDER BY id DESC LIMIT ?
+            """, (limit,)).fetchall()
+    return jsonify({"ok": True, "logs": [dict(row) for row in rows]})
+
+
+@app.post("/api/v1/diagnostics")
+def diagnostics_create():
+    access = _diagnostic_access()
+    if not access:
+        return _json_error("Akses log diagnostik ditolak.", 403)
+    body = request.get_json(silent=True) or {}
+    source = str(body.get("source", "client"))[:24]
+    operation = str(body.get("operation", "unknown"))[:64]
+    code = str(body.get("code", "CLIENT_ERROR"))[:64]
+    message = str(body.get("message", "Terjadi kesalahan."))[:500]
+    endpoint = str(body.get("endpoint", "")).split("?", 1)[0][:200]
+    level = str(body.get("level", "error"))[:12]
+    scope = "setup" if access == "Setup" else str(body.get("scope", "system"))[:16]
+    if access == "Setup" and (source != "client" or not any(
+        word in operation.lower() for word in ("connection", "setup", "bootstrap", "health")
+    )):
+        return _json_error("Sesi Setup hanya boleh mengirim diagnostik koneksi dan konfigurasi awal.", 403)
+    _record_diagnostic(level, source, operation, code, message, endpoint, scope)
+    return jsonify({"ok": True})
 
 
 @app.post("/api/v1/setup/bootstrap")
