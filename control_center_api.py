@@ -339,9 +339,12 @@ def setup_bootstrap():
         con.execute("BEGIN IMMEDIATE")
         exists = con.execute("SELECT 1 FROM cc_accounts WHERE role='Owner' LIMIT 1").fetchone()
         if exists:
-            _record_diagnostic("warning", "backend", "bootstrap", "OWNER_ALREADY_EXISTS",
-                               "Bootstrap ditolak karena Owner pertama sudah dibuat.",
-                               "/api/v1/setup/bootstrap", "setup")
+            con.execute("""
+                INSERT INTO cc_diagnostic_logs(level,source,operation,code,message,endpoint,scope)
+                VALUES('warning','backend','bootstrap','OWNER_ALREADY_EXISTS',
+                       'Bootstrap ditolak karena Owner pertama sudah dibuat.',
+                       '/api/v1/setup/bootstrap','setup')
+            """)
             return _json_error("Owner pertama sudah dibuat. Gunakan login Owner.", 409)
         account_id = str(uuid.uuid4())
         password_hash, password_salt = _hash_password(password)
