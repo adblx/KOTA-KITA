@@ -28,12 +28,12 @@ _start_lock = threading.Lock()
 
 
 @contextmanager
-def _db():
+def _db(timeout=15):
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(DB_PATH, timeout=15)
+    con = sqlite3.connect(DB_PATH, timeout=timeout)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
-    con.execute("PRAGMA busy_timeout=15000")
+    con.execute(f"PRAGMA busy_timeout={int(timeout * 1000)}")
     try:
         with con:
             yield con
@@ -119,7 +119,7 @@ def _record_diagnostic(level, source, operation, code, message, endpoint="", sco
     safe_message = str(message)[:500]
     safe_endpoint = str(endpoint).split("?", 1)[0][:200]
     try:
-        with _db() as con:
+        with _db(timeout=0.5) as con:
             con.execute("""
                 INSERT INTO cc_diagnostic_logs(level,source,operation,code,message,endpoint,scope)
                 VALUES(?,?,?,?,?,?,?)
