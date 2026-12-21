@@ -234,9 +234,7 @@ def health():
             "version": 1
         })
     except Exception as exc:
-        _record_diagnostic("error", "backend", "health", "DATABASE_UNAVAILABLE",
-                           "Database Control Center tidak dapat diakses.", "/api/v1/health", "setup")
-        app.logger.exception("Control Center health check failed")
+        app.logger.exception("Control Center health check failed (DATABASE_UNAVAILABLE)")
         return _json_error("Backend aktif, tetapi database Control Center tidak dapat diakses.", 503)
 
 
