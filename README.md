@@ -16,6 +16,19 @@ python main.py
 
 The runtime package intentionally excludes `.env`, `data/`, legacy state files, tests, and the old `Bot.zip`. Keep the existing private `.env`, production `data/` directory, and `json/violations.json` / `json/pending_punishments.json` files intact when updating code; Polisi may need the JSON files as one-time migration sources if its SQLite store has not been initialized. The bot also supports old root-level JSON paths during deployment transition. Do not replace `.env` with `env.example`; use `env.example` only as a reference for variable names. Replace previously committed credentials with newly rotated values before startup. Back up production databases before any manual file replacement.
 
+## KOTA KITA Control Center API
+
+The Android Control Center connects to this API; user accounts and passwords are stored only on the server, in `data/control_center.sqlite3`. The APK stores the backend URL and keeps the active login token in memory only.
+
+- Keep the Wispbyte startup command as `python main.py`; the API starts alongside the bot supervisors.
+- The API listens on Wispbyte's `PORT` when supplied, otherwise `CONTROL_CENTER_API_PORT` (default `8080`).
+- Add `CONTROL_CENTER_SETUP_PIN=2709` to the private Wispbyte environment for the initial Setup bootstrap. Do not commit the real `.env`.
+- Health check: `/api/v1/health`. The APK's **Tes Koneksi** button checks this endpoint.
+- Setup creates the first Owner once. After that, account creation and management require an authenticated Owner session.
+- The API database is separate from the existing bot databases. Back it up with the other server data.
+
+The Setup PIN is embedded in the current test APK to preserve the agreed PIN. Treat this initial bootstrap flow as test-stage security only; before public production use, replace it with a one-time server-side bootstrap secret that is not embedded in the APK.
+
 The four existing Discord bots run under independent asyncio supervisors in the main Python process. A bot-level failure restarts only that bot, but a full process crash or event-loop stall can still affect all four.
 
 ## KOTA FM radio (same Wispbyte application)
