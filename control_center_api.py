@@ -288,7 +288,7 @@ def diagnostics_list():
         if access == "Setup":
             rows = con.execute("""
                 SELECT id,created_at,level,source,operation,code,message,endpoint
-                FROM cc_diagnostic_logs WHERE scope='setup' OR source='client'
+                FROM cc_diagnostic_logs WHERE scope='setup'
                 ORDER BY id DESC LIMIT ?
             """, (limit,)).fetchall()
         else:
