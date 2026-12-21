@@ -111,6 +111,10 @@ def _record_diagnostic(level, source, operation, code, message, endpoint="", sco
                 VALUES(?,?,?,?,?,?,?)
             """, (str(level)[:12], str(source)[:24], str(operation)[:64],
                   str(code)[:64], safe_message, safe_endpoint, str(scope)[:16]))
+            con.execute("""
+                DELETE FROM cc_diagnostic_logs
+                WHERE id NOT IN (SELECT id FROM cc_diagnostic_logs ORDER BY id DESC LIMIT 1000)
+            """)
     except Exception:
         app.logger.exception("Failed to persist Control Center diagnostic event")
 
@@ -229,7 +233,9 @@ def health():
             "status": "online", "setup_required": owner_count == 0,
             "version": 1
         })
-    except Exception:
+    except Exception as exc:
+        _record_diagnostic("error", "backend", "health", "DATABASE_UNAVAILABLE",
+                           "Database Control Center tidak dapat diakses.", "/api/v1/health", "setup")
         app.logger.exception("Control Center health check failed")
         return _json_error("Backend aktif, tetapi database Control Center tidak dapat diakses.", 503)
 
@@ -320,6 +326,8 @@ def setup_bootstrap():
         return _json_error("CONTROL_CENTER_SETUP_PIN belum diatur di environment server.", 503)
     body = request.get_json(silent=True) or {}
     if not hmac.compare_digest(str(body.get("setup_pin", "")), SETUP_PIN):
+        _record_diagnostic("warning", "auth", "bootstrap", "SETUP_PIN_INVALID",
+                           "PIN Setup tidak valid.", "/api/v1/setup/bootstrap", "setup")
         return _json_error("PIN Setup tidak valid.", 401)
     username = str(body.get("username", "")).strip()
     password = str(body.get("password", ""))
@@ -331,6 +339,9 @@ def setup_bootstrap():
         con.execute("BEGIN IMMEDIATE")
         exists = con.execute("SELECT 1 FROM cc_accounts WHERE role='Owner' LIMIT 1").fetchone()
         if exists:
+            _record_diagnostic("warning", "backend", "bootstrap", "OWNER_ALREADY_EXISTS",
+                               "Bootstrap ditolak karena Owner pertama sudah dibuat.",
+                               "/api/v1/setup/bootstrap", "setup")
             return _json_error("Owner pertama sudah dibuat. Gunakan login Owner.", 409)
         account_id = str(uuid.uuid4())
         password_hash, password_salt = _hash_password(password)
