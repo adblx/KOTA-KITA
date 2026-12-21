@@ -32,7 +32,7 @@ jobs:
           python -m pip install -r requirements.txt pytest
 
       - name: Compile Python files
-        run: python -m compileall -q main.py bot ai_workers db
+        run: python -m compileall -q main.py control_center_api.py bot ai_workers db
 
       - name: Run test suite
         run: python -m pytest -q
@@ -63,7 +63,7 @@ jobs:
 
           packages = {
               "kota-kita-discord-runtime.zip": (
-                  "main.py", "requirements.txt", "env.example", "README.md",
+                  "main.py", "control_center_api.py", "requirements.txt", "env.example", "README.md",
                   "bot", "ai_workers", "assets", "config",
               ),
               "kota-kita-telegram-monitor.zip": (
