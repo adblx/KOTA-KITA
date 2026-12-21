@@ -97,6 +97,20 @@ def _init_db():
 def _json_error(message: str, status: int):
     return jsonify({"ok": False, "error": message}), status
 
+
+@app.after_request
+def capture_api_error(response):
+    if request.path.startswith("/api/v1/") and response.status_code >= 400:
+        scope = "setup" if "/setup/" in request.path or request.path == "/api/v1/health" else "system"
+        payload = response.get_json(silent=True) or {}
+        message = payload.get("error") or f"Permintaan API gagal (HTTP {response.status_code})."
+        _record_diagnostic(
+            "error" if response.status_code >= 500 else "warning",
+            "backend", request.endpoint or "api",
+            f"HTTP_{response.status_code}", message, request.path, scope
+        )
+    return response
+
 _setup_attempts = {}
 _SETUP_SESSION_TTL = 2 * 60 * 60
 
