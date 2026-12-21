@@ -17,6 +17,7 @@ from pathlib import Path
 
 import discord
 from dotenv import load_dotenv
+from control_center_api import start_control_center_api
 
 
 ROOT = Path(__file__).resolve().parent
@@ -620,6 +621,7 @@ async def supervise_kota_fm_process(shutdown_event: asyncio.Event) -> None:
 
 
 async def main() -> None:
+    start_control_center_api()
     await asyncio.to_thread(prepare_primary_database)
     labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
     shutdown_event = asyncio.Event()
