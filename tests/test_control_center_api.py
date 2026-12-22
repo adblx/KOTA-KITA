@@ -9,6 +9,8 @@ class ControlCenterApiTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         api.DB_PATH = Path(self.temp.name) / "control_center.sqlite3"
+        self.previous_monitor_db = os.environ.get("TELEGRAM_MONITOR_DB_PATH")
+        os.environ["TELEGRAM_MONITOR_DB_PATH"] = str(Path(self.temp.name) / "telegram_monitor.sqlite3")
         api.SETUP_PIN = "2709"
         api._init_db()
         with api._BOT_RUNTIME_LOCK:
@@ -17,6 +19,10 @@ class ControlCenterApiTests(unittest.TestCase):
         self.client = api.app.test_client()
 
     def tearDown(self):
+        if self.previous_monitor_db is None:
+            os.environ.pop("TELEGRAM_MONITOR_DB_PATH", None)
+        else:
+            os.environ["TELEGRAM_MONITOR_DB_PATH"] = self.previous_monitor_db
         self.temp.cleanup()
 
     def test_health_and_bootstrap_owner_once(self):
@@ -164,6 +170,45 @@ class ControlCenterApiTests(unittest.TestCase):
         token = session.get_json()["token"]
         response = self.client.get("/api/v1/bots/status", headers={"Authorization": "Bearer " + token})
         self.assertEqual(response.status_code, 200)
+
+    def test_bot_status_requires_both_discord_runtime_and_existing_healthchecks_heartbeat(self):
+        created = self.client.post("/api/v1/setup/bootstrap", json={
+            "setup_pin": "2709", "username": "owner1", "password": "securepass123"
+        }).get_json()
+        headers = {"Authorization": "Bearer " + created["token"]}
+
+        monitor_db = Path(os.environ["TELEGRAM_MONITOR_DB_PATH"])
+        with sqlite3.connect(monitor_db) as con:
+            con.execute("""
+                CREATE TABLE check_state (
+                    check_name TEXT PRIMARY KEY, status TEXT NOT NULL,
+                    last_ping TEXT, updated_at TEXT NOT NULL
+                )
+            """)
+            for name in ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing"):
+                con.execute(
+                    "INSERT INTO check_state VALUES(?,?,?,datetime('now'))",
+                    (name, "up", "2026-12-22T00:00:00+00:00"),
+                )
+
+        for name in ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing"):
+            api.set_bot_runtime_status(name, "online", "Discord ready.")
+
+        response = self.client.get("/api/v1/bots/status", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        bots = response.get_json()["bots"]
+        self.assertTrue(all(bot["status"] == "online" for bot in bots))
+        self.assertTrue(all(bot["heartbeat_status"] == "up" for bot in bots))
+
+        with sqlite3.connect(monitor_db) as con:
+            con.execute("UPDATE check_state SET status='grace' WHERE check_name='Pak Camat'")
+            con.execute("UPDATE check_state SET status='down' WHERE check_name='AI Manager'")
+
+        response = self.client.get("/api/v1/bots/status", headers=headers)
+        bots = {bot["name"]: bot for bot in response.get_json()["bots"]}
+        self.assertEqual(bots["Pak Camat"]["status"], "reconnecting")
+        self.assertEqual(bots["AI Manager"]["status"], "offline")
+        self.assertEqual(bots["Pak Polisi"]["status"], "online")
 
 if __name__ == "__main__":
     unittest.main()
