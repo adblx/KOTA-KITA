@@ -1,4 +1,6 @@
 from __future__ import annotations
+BOT_METADATA = {"id": "kota_fm", "name": "KOTA FM", "icon": None}
+
 
 import asyncio
 import json
