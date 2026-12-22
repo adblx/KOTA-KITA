@@ -28,6 +28,18 @@ _started = False
 _start_lock = threading.Lock()
 
 _BOT_RUNTIME_LOCK = threading.Lock()
+_BOT_RUNTIME_LABELS = (("pak_polisi", "Pak Polisi"), ("pak_camat", "Pak Camat"), ("ai_manager", "AI Manager"), ("ai_marketing", "AI Marketing"))
+_BOT_RUNTIME = {key: {"key": key, "name": name, "status": "unknown", "detail": "Belum menerima status dari supervisor bot.", "updated_at": None, "discord_user_id": None} for key, name in _BOT_RUNTIME_LABELS}
+
+def set_bot_runtime_status(label, status, detail="", discord_user_id=None):
+    key = str(label).strip().lower().replace(" ", "_")
+    if key not in _BOT_RUNTIME: return False
+    if status not in {"starting", "connecting", "online", "reconnecting", "offline"}: raise ValueError("Invalid bot runtime status")
+    with _BOT_RUNTIME_LOCK:
+        _BOT_RUNTIME[key].update({"status": status, "detail": str(detail)[:180], "updated_at": int(time.time()), "discord_user_id": str(discord_user_id) if discord_user_id else None})
+    return True
+
+_BOT_RUNTIME_LOCK = threading.Lock()
 _BOT_RUNTIME_LABELS = (
     ("pak_polisi", "Pak Polisi"),
     ("pak_camat", "Pak Camat"),
@@ -304,6 +316,17 @@ def bot_runtime_status():
         bots = [dict(_BOT_RUNTIME[key]) for key, _ in _BOT_RUNTIME_LABELS]
     return jsonify({"ok": True, "bots": bots, "updated_at": int(time.time())})
 
+
+@app.get("/api/v1/bots/status")
+def bot_runtime_status():
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:].strip() if auth.startswith("Bearer ") else ""
+    account = _current_account()
+    if not account and not _setup_session_valid(token):
+        return _json_error("Silakan login untuk melihat status bot.", 401)
+    with _BOT_RUNTIME_LOCK:
+        bots = [dict(_BOT_RUNTIME[key]) for key, _ in _BOT_RUNTIME_LABELS]
+    return jsonify({"ok": True, "bots": bots, "updated_at": int(time.time())})
 
 @app.get("/api/v1/setup/status")
 def setup_status():

@@ -631,6 +631,10 @@ async def main() -> None:
         if label not in selected_labels:
             set_bot_runtime_status(label, "offline", "Tidak dijalankan pada konfigurasi TEST_MODE ini.")
 
+    for label in labels:
+        if label not in selected_labels:
+            set_bot_runtime_status(label, "offline", "Tidak dijalankan pada konfigurasi TEST_MODE ini.")
+
     tasks = [
         asyncio.create_task(
             guarded_supervisor(label, shutdown_event),
