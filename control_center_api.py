@@ -27,10 +27,6 @@ app = Flask("kota_kita_control_center")
 _started = False
 _start_lock = threading.Lock()
 
-_BOT_RUNTIME_LOCK:
-        _BOT_RUNTIME[key].update({"status": status, "detail": str(detail)[:180], "updated_at": int(time.time()), "discord_user_id": str(discord_user_id) if discord_user_id else None})
-    return True
-
 _BOT_RUNTIME_LOCK = threading.Lock()
 _BOT_RUNTIME_LABELS = (
     ("pak_polisi", "Pak Polisi"),
