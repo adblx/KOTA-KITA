@@ -54,6 +54,7 @@ def _init_db():
                 account_id TEXT PRIMARY KEY,
                 username TEXT NOT NULL COLLATE NOCASE UNIQUE,
                 display_name TEXT NOT NULL DEFAULT '',
+                profile_photo TEXT NOT NULL DEFAULT '',
                 role TEXT NOT NULL CHECK(role IN ('Owner','Pengurus','Developer')),
                 password_hash TEXT NOT NULL,
                 password_salt TEXT NOT NULL,
@@ -73,6 +74,8 @@ def _init_db():
         columns = {row["name"] for row in con.execute("PRAGMA table_info(cc_accounts)")}
         if "display_name" not in columns:
             con.execute('ALTER TABLE cc_accounts ADD COLUMN display_name TEXT NOT NULL DEFAULT ""')
+        if "profile_photo" not in columns:
+            con.execute('ALTER TABLE cc_accounts ADD COLUMN profile_photo TEXT NOT NULL DEFAULT ""')
         con.execute("CREATE INDEX IF NOT EXISTS idx_cc_sessions_account ON cc_sessions(account_id)")
 
         con.execute("""
@@ -211,7 +214,7 @@ def _current_account():
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     with _db() as con:
         row = con.execute("""
-            SELECT a.account_id,a.username,a.role,a.active,s.expires_at
+            SELECT a.account_id,a.username,a.display_name,a.profile_photo,a.role,a.active,s.expires_at
             FROM cc_sessions s JOIN cc_accounts a ON a.account_id=s.account_id
             WHERE s.token_hash=?
         """, (token_hash,)).fetchone()
@@ -390,7 +393,8 @@ def login():
         return _json_error("Username atau password salah, atau akun tidak aktif.", 401)
     token = _issue_session(row["account_id"])
     return jsonify({"ok": True, "token": token, "account": {
-        "id": row["account_id"], "username": row["username"], "display_name": row["display_name"], "role": row["role"], "active": True
+        "id": row["account_id"], "username": row["username"], "display_name": row["display_name"],
+        "profile_photo": row["profile_photo"], "role": row["role"], "active": True
     }})
 
 
@@ -408,7 +412,81 @@ def logout():
 def me():
     a = g.account
     return jsonify({"ok": True, "account": {"id": a["account_id"], "username": a["username"], "display_name": a["display_name"],
-                    "role": a["role"], "active": bool(a["active"])}})
+                    "profile_photo": a["profile_photo"], "role": a["role"], "active": bool(a["active"])}})
+
+
+@app.patch("/api/v1/auth/profile")
+@require_roles("Owner", "Pengurus", "Developer")
+def update_profile():
+    body = request.get_json(silent=True) or {}
+    allowed = {"display_name", "profile_photo", "current_password", "new_password"}
+    if not body or set(body) - allowed:
+        return _json_error("Data perubahan profil tidak valid.", 400)
+
+    display_name = body.get("display_name")
+    photo = body.get("profile_photo")
+    current_password = str(body.get("current_password", ""))
+    new_password = str(body.get("new_password", ""))
+
+    if display_name is not None:
+        display_name = str(display_name).strip()
+        if not display_name or len(display_name) > 60:
+            return _json_error("Nama pengguna wajib diisi dan maksimal 60 karakter.", 400)
+    if photo is not None:
+        if not isinstance(photo, str) or len(photo) > 700_000:
+            return _json_error("Foto profil terlalu besar atau tidak valid (maksimal sekitar 500 KB).", 400)
+        try:
+            photo_bytes = base64.b64decode(photo, validate=True)
+        except (ValueError, TypeError):
+            return _json_error("Data foto profil tidak valid.", 400)
+        if len(photo_bytes) > 512_000 or not photo_bytes.startswith(b"\xff\xd8\xff"):
+            return _json_error("Foto profil harus berupa JPEG maksimal 500 KB.", 400)
+    if bool(current_password) != bool(new_password):
+        return _json_error("Isi password lama dan password baru untuk mengubah password.", 400)
+    if new_password and not 8 <= len(new_password) <= 128:
+        return _json_error("Password baru harus 8–128 karakter.", 400)
+
+    token = request.headers.get("Authorization", "")[7:].strip()
+    with _db() as con:
+        row = con.execute(
+            "SELECT account_id,password_hash,password_salt FROM cc_accounts WHERE account_id=?",
+            (g.account["account_id"],)
+        ).fetchone()
+        if new_password and not _verify_password(current_password, row["password_hash"], row["password_salt"]):
+            return _json_error("Password lama tidak sesuai.", 401)
+
+        updates = []
+        values = []
+        if display_name is not None:
+            updates.append("display_name=?")
+            values.append(display_name)
+        if photo is not None:
+            updates.append("profile_photo=?")
+            values.append(photo)
+        if new_password:
+            password_hash, password_salt = _hash_password(new_password)
+            updates.extend(["password_hash=?", "password_salt=?"])
+            values.extend([password_hash, password_salt])
+        if updates:
+            values.append(g.account["account_id"])
+            con.execute(
+                f"UPDATE cc_accounts SET {', '.join(updates)}, updated_at=CURRENT_TIMESTAMP WHERE account_id=?",
+                values
+            )
+        if new_password:
+            con.execute(
+                "DELETE FROM cc_sessions WHERE account_id=? AND token_hash<>?",
+                (g.account["account_id"], hashlib.sha256(token.encode()).hexdigest())
+            )
+        updated = con.execute(
+            "SELECT account_id,username,display_name,profile_photo,role,active FROM cc_accounts WHERE account_id=?",
+            (g.account["account_id"],)
+        ).fetchone()
+    return jsonify({"ok": True, "account": {
+        "id": updated["account_id"], "username": updated["username"],
+        "display_name": updated["display_name"], "profile_photo": updated["profile_photo"],
+        "role": updated["role"], "active": bool(updated["active"])
+    }})
 
 
 @app.get("/api/v1/accounts")

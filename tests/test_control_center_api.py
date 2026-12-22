@@ -65,6 +65,69 @@ class ControlCenterApiTests(unittest.TestCase):
         deleted = self.client.delete(f"/api/v1/accounts/{account_id}", headers=headers)
         self.assertEqual(deleted.status_code, 200)
 
+    def test_profile_photo_name_and_password_update(self):
+        created = self.client.post("/api/v1/setup/bootstrap", json={
+            "setup_pin": "2709", "username": "owner1", "password": "securepass123"
+        }).get_json()
+        token = created["token"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        other_session = self.client.post("/api/v1/auth/login", json={
+            "username": "owner1", "password": "securepass123"
+        }).get_json()["token"]
+
+        photo = __import__("base64").b64encode(b"\xff\xd8\xff" + b"fake-jpeg-payload").decode()
+        updated = self.client.patch("/api/v1/auth/profile", headers=headers, json={
+            "display_name": "Owner Baru", "profile_photo": photo
+        })
+        self.assertEqual(updated.status_code, 200)
+        account = updated.get_json()["account"]
+        self.assertEqual(account["display_name"], "Owner Baru")
+        self.assertEqual(account["profile_photo"], photo)
+
+        me = self.client.get("/api/v1/auth/me", headers=headers).get_json()["account"]
+        self.assertEqual(me["display_name"], "Owner Baru")
+        self.assertEqual(me["profile_photo"], photo)
+
+        wrong_password = self.client.patch("/api/v1/auth/profile", headers=headers, json={
+            "current_password": "wrongpass", "new_password": "newsecurepass123"
+        })
+        self.assertEqual(wrong_password.status_code, 401)
+
+        changed = self.client.patch("/api/v1/auth/profile", headers=headers, json={
+            "current_password": "securepass123", "new_password": "newsecurepass123"
+        })
+        self.assertEqual(changed.status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/auth/me", headers=headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/auth/me", headers={
+            "Authorization": f"Bearer {other_session}"
+        }).status_code, 401)
+
+        old_login = self.client.post("/api/v1/auth/login", json={
+            "username": "owner1", "password": "securepass123"
+        })
+        self.assertEqual(old_login.status_code, 401)
+        new_login = self.client.post("/api/v1/auth/login", json={
+            "username": "owner1", "password": "newsecurepass123"
+        })
+        self.assertEqual(new_login.status_code, 200)
+
+    def test_profile_update_rejects_invalid_photo_and_password_pair(self):
+        created = self.client.post("/api/v1/setup/bootstrap", json={
+            "setup_pin": "2709", "username": "owner1", "password": "securepass123"
+        }).get_json()
+        headers = {"Authorization": f"Bearer {created['token']}"}
+
+        invalid_photo = self.client.patch("/api/v1/auth/profile", headers=headers, json={
+            "profile_photo": "bm90LWEtanBlZw=="
+        })
+        self.assertEqual(invalid_photo.status_code, 400)
+
+        incomplete_password = self.client.patch("/api/v1/auth/profile", headers=headers, json={
+            "new_password": "newsecurepass123"
+        })
+        self.assertEqual(incomplete_password.status_code, 400)
+
     def test_last_active_owner_is_protected(self):
         created = self.client.post("/api/v1/setup/bootstrap", json={
             "setup_pin": "2709", "username": "owner1", "password": "securepass123"
