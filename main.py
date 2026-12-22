@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
-import urllib.request
 import logging
 import os
 import signal
@@ -17,7 +16,7 @@ from pathlib import Path
 
 import discord
 from dotenv import load_dotenv
-from control_center_api import start_control_center_api
+from control_center_api import set_bot_runtime_status, start_control_center_api
 
 
 ROOT = Path(__file__).resolve().parent
@@ -137,48 +136,6 @@ def create_bot(label: str, restarting: bool = False):
     return client, token, module
 
 
-async def register_control_center_bot(label: str) -> None:
-    """Register this bot's public identity; never send its Discord token."""
-    api_url = os.getenv("CONTROL_CENTER_API_URL", "").strip().rstrip("/")
-    registry_token = os.getenv("CONTROL_CENTER_BOT_REGISTRY_TOKEN", "").strip()
-    if not api_url or not registry_token:
-        return
-
-    payload = json.dumps(
-        {"key": label.lower().replace(" ", "_"), "name": label}
-    ).encode("utf-8")
-    request = urllib.request.Request(
-        f"{api_url}/api/bots/register",
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "X-Bot-Registry-Token": registry_token,
-        },
-        method="POST",
-    )
-
-    try:
-        def send_registration() -> int:
-            with urllib.request.urlopen(request, timeout=4) as response:
-                return response.status
-
-        status = await asyncio.to_thread(send_registration)
-        if 200 <= status < 300:
-            logging.info("Bot %s terdaftar di KOTA KITA Control Center.", label)
-        else:
-            logging.warning(
-                "Registry Control Center menolak %s (HTTP %s); bot tetap berjalan.",
-                label,
-                status,
-            )
-    except Exception as exc:
-        logging.warning(
-            "Gagal mendaftarkan %s ke Control Center (%s); bot tetap berjalan.",
-            label,
-            type(exc).__name__,
-        )
-
-
 def connect_live_clients(label: str, client) -> None:
     """Keep Manager's destination picker pointed at Marketing's live cache."""
     if label == "AI Marketing":
@@ -220,7 +177,8 @@ async def supervise_bot(label: str) -> None:
             client, token, module = create_bot(label, restarting)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
+            set_bot_runtime_status(label, "offline", f"Gagal menyiapkan bot: {type(exc).__name__}")
             logging.exception(
                 "%s gagal dibuat karena import atau konfigurasi. "
                 "Supervisor tetap aktif dan akan mencoba ulang.",
@@ -245,9 +203,20 @@ async def supervise_bot(label: str) -> None:
             restarting = True
             continue
 
-        await register_control_center_bot(label)
+        set_bot_runtime_status(label, "connecting", "Menyiapkan koneksi ke Discord.")
         ACTIVE_TOKENS[label] = token
         ACTIVE_CLIENTS[label] = client
+
+        async def mark_bot_ready():
+            user_id = getattr(getattr(client, "user", None), "id", None)
+            set_bot_runtime_status(label, "online", "Terhubung dan siap di Discord.", user_id)
+
+        async def mark_bot_disconnected():
+            user_id = getattr(getattr(client, "user", None), "id", None)
+            set_bot_runtime_status(label, "reconnecting", "Koneksi Discord terputus; mencoba tersambung kembali.", user_id)
+
+        client.add_listener(mark_bot_ready, "on_ready")
+        client.add_listener(mark_bot_disconnected, "on_disconnect")
         started_at = loop.time()
         heartbeat_task = asyncio.create_task(
             run_heartbeat(label, client),
@@ -278,18 +247,21 @@ async def supervise_bot(label: str) -> None:
         except asyncio.CancelledError:
             raise
         except (discord.LoginFailure, discord.PrivilegedIntentsRequired) as exc:
+            set_bot_runtime_status(label, "offline", f"Gagal login Discord: {type(exc).__name__}")
             logging.critical(
                 "%s gagal login atau privileged intents: %s. "
                 "Supervisor tetap aktif dan akan mencoba ulang.",
                 label,
                 exc,
             )
-        except Exception:
+        except Exception as exc:
+            set_bot_runtime_status(label, "offline", f"Koneksi gagal: {type(exc).__name__}")
             logging.exception(
                 "%s mengalami kegagalan; hanya bot ini yang di-restart.",
                 label,
             )
         finally:
+            set_bot_runtime_status(label, "offline", "Bot tidak aktif; supervisor menunggu percobaan berikutnya.")
             heartbeat_task.cancel()
             await asyncio.gather(heartbeat_task, return_exceptions=True)
             try:
@@ -624,6 +596,8 @@ async def main() -> None:
     start_control_center_api()
     await asyncio.to_thread(prepare_primary_database)
     labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
+    for label in labels:
+        set_bot_runtime_status(label, "offline", "Belum dijalankan oleh supervisor.")
     shutdown_event = asyncio.Event()
     tasks = []
     if TEST_MODE:
@@ -652,6 +626,10 @@ async def main() -> None:
         )
     else:
         selected_labels = labels
+
+    for label in labels:
+        if label not in selected_labels:
+            set_bot_runtime_status(label, "offline", "Tidak dijalankan pada konfigurasi TEST_MODE ini.")
 
     tasks = [
         asyncio.create_task(
