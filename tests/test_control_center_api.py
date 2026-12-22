@@ -176,10 +176,10 @@ class ControlCenterApiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root_dir:
             bot_dir = Path(root_dir) / "bot"
             bot_dir.mkdir()
-            (bot_dir / "registered.py").write_text('BOT_METADATA = {"id": "registered_bot", "name": "Registered Bot", "icon": None}\\n', encoding="utf-8")
-            (bot_dir / "helper.py").write_text("def helper(): return True\\n", encoding="utf-8")
-            (bot_dir / "dynamic.py").write_text("BOT_METADATA = build_metadata()\\n", encoding="utf-8")
-            (bot_dir / "backup.py.bak").write_text("BOT_METADATA = {}\\n", encoding="utf-8")
+            (bot_dir / "registered.py").write_text('BOT_METADATA = {"id": "registered_bot", "name": "Registered Bot", "icon": None}\n', encoding="utf-8")
+            (bot_dir / "helper.py").write_text("def helper(): return True\n", encoding="utf-8")
+            (bot_dir / "dynamic.py").write_text("BOT_METADATA = build_metadata()\n", encoding="utf-8")
+            (bot_dir / "backup.py.bak").write_text("BOT_METADATA = {}\n", encoding="utf-8")
             with patch.object(api, "ROOT", Path(root_dir)):
                 found = api._discover_bot_metadata()
         self.assertEqual(len(found), 1)
