@@ -44,9 +44,13 @@ class ControlCenterApiTests(unittest.TestCase):
         headers = {"Authorization": f"Bearer {token}"}
 
         pengurus = self.client.post("/api/v1/accounts", headers=headers, json={
-            "username": "pengurus1", "password": "password123", "role": "Pengurus"
+            "username": "pengurus1", "display_name": "Pengurus Satu",
+            "password": "password123", "role": "Pengurus"
         })
         self.assertEqual(pengurus.status_code, 201)
+        self.assertEqual(pengurus.get_json()["account"]["display_name"], "Pengurus Satu")
+        listed = self.client.get("/api/v1/accounts", headers=headers).get_json()["accounts"]
+        self.assertEqual(listed[1]["display_name"], "Pengurus Satu")
         account_id = pengurus.get_json()["account"]["id"]
 
         forbidden = self.client.get("/api/v1/accounts")
