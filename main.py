@@ -16,11 +16,12 @@ from pathlib import Path
 
 import discord
 from dotenv import load_dotenv
-from control_center_api import set_bot_runtime_status, start_control_center_api
 
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env", override=False)
+
+from control_center_api import set_bot_runtime_status, start_control_center_api
 
 logging.basicConfig(
     level=logging.INFO,
