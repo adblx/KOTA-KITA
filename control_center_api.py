@@ -293,6 +293,50 @@ def health():
         return _json_error("Backend aktif, tetapi database Control Center tidak dapat diakses.", 503)
 
 
+def _read_healthchecks_state(bot_name):
+    """Read the existing Telegram Monitor cache; never expose Healthchecks credentials."""
+    configured = os.getenv("TELEGRAM_MONITOR_DB_PATH", "data/telegram_monitor.sqlite3")
+    db_path = Path(configured)
+    if not db_path.is_absolute():
+        db_path = ROOT / db_path
+    if not db_path.is_file():
+        return {"status": "unknown", "last_ping": None, "updated_at": None, "stale": True}
+
+    try:
+        uri = db_path.resolve().as_uri() + "?mode=ro"
+        with sqlite3.connect(uri, uri=True, timeout=1) as con:
+            con.row_factory = sqlite3.Row
+            row = con.execute("""
+                SELECT status, last_ping, updated_at,
+                       (julianday('now') - julianday(updated_at)) * 86400 AS age_seconds
+                FROM check_state WHERE check_name=?
+            """, (bot_name,)).fetchone()
+        if row is None:
+            return {"status": "unknown", "last_ping": None, "updated_at": None, "stale": True}
+
+        try:
+            poll_seconds = int(os.getenv("TELEGRAM_MONITOR_POLL_SECONDS", "60"))
+        except ValueError:
+            poll_seconds = 60
+        stale_after = max(180, min(900, poll_seconds * 3))
+        age = row["age_seconds"]
+        stale = age is None or age > stale_after
+        status = str(row["status"] or "unknown").lower()
+        if status not in {"up", "grace", "down", "paused", "new"}:
+            status = "unknown"
+        if stale:
+            status = "unknown"
+        return {
+            "status": status,
+            "last_ping": row["last_ping"],
+            "updated_at": row["updated_at"],
+            "stale": stale,
+        }
+    except (sqlite3.Error, OSError, ValueError):
+        app.logger.exception("Could not read cached Healthchecks state for %s", bot_name)
+        return {"status": "unknown", "last_ping": None, "updated_at": None, "stale": True}
+
+
 @app.get("/api/v1/bots/status")
 def bot_runtime_status():
     auth = request.headers.get("Authorization", "")
@@ -300,8 +344,51 @@ def bot_runtime_status():
     account = _current_account()
     if not account and not _setup_session_valid(token):
         return _json_error("Silakan login untuk melihat status bot.", 401)
+
     with _BOT_RUNTIME_LOCK:
-        bots = [dict(_BOT_RUNTIME[key]) for key, _ in _BOT_RUNTIME_LABELS]
+        runtime_bots = [dict(_BOT_RUNTIME[key]) for key, _ in _BOT_RUNTIME_LABELS]
+
+    bots = []
+    for bot in runtime_bots:
+        heartbeat = _read_healthchecks_state(bot["name"])
+        runtime_status = bot["status"]
+        heartbeat_status = heartbeat["status"]
+
+        # Discord lifecycle events provide immediate reconnecting/starting signals.
+        # A bot is ONLINE only when both Discord is ready and its existing heartbeat is UP.
+        if runtime_status == "offline" or heartbeat_status == "down":
+            status = "offline"
+        elif runtime_status == "reconnecting" or heartbeat_status == "grace":
+            status = "reconnecting"
+        elif runtime_status in {"starting", "connecting"}:
+            status = runtime_status
+        elif runtime_status == "online" and heartbeat_status == "up":
+            status = "online"
+        else:
+            status = "unknown"
+
+        heartbeat_label = {
+            "up": "UP",
+            "grace": "GRACE (heartbeat terlambat)",
+            "down": "DOWN",
+            "paused": "PAUSED",
+            "new": "NEW",
+            "unknown": "UNKNOWN",
+        }.get(heartbeat_status, "UNKNOWN")
+        detail = bot["detail"]
+        detail = (detail + " " if detail else "") + f"Healthchecks: {heartbeat_label}."
+        if heartbeat["stale"]:
+            detail += " Data monitoring belum diperbarui; status heartbeat tidak dapat dipastikan."
+        bot.update({
+            "status": status,
+            "runtime_status": runtime_status,
+            "heartbeat_status": heartbeat_status,
+            "heartbeat_last_ping": heartbeat["last_ping"],
+            "heartbeat_updated_at": heartbeat["updated_at"],
+            "detail": detail[:300],
+        })
+        bots.append(bot)
+
     return jsonify({"ok": True, "bots": bots, "updated_at": int(time.time())})
 
 @app.get("/api/v1/setup/status")
