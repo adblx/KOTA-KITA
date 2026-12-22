@@ -11,6 +11,9 @@ class ControlCenterApiTests(unittest.TestCase):
         api.DB_PATH = Path(self.temp.name) / "control_center.sqlite3"
         api.SETUP_PIN = "2709"
         api._init_db()
+        with api._BOT_RUNTIME_LOCK:
+            for state in api._BOT_RUNTIME.values():
+                state.update({"status": "unknown", "detail": "Belum menerima status dari supervisor bot.", "updated_at": None, "discord_user_id": None})
         self.client = api.app.test_client()
 
     def tearDown(self):
@@ -142,6 +145,25 @@ class ControlCenterApiTests(unittest.TestCase):
         deleted = self.client.delete(f"/api/v1/accounts/{account_id}", headers=headers)
         self.assertEqual(deleted.status_code, 409)
 
+    def test_bot_status_requires_login_and_reports_live_registry(self):
+        denied = self.client.get("/api/v1/bots/status")
+        self.assertEqual(denied.status_code, 401)
+        created = self.client.post("/api/v1/setup/bootstrap", json={"setup_pin": "2709", "username": "owner1", "password": "securepass123"}).get_json()
+        headers = {"Authorization": "Bearer " + created["token"]}
+        api.set_bot_runtime_status("Pak Camat", "online", "Terhubung dan siap di Discord.", 123456)
+        response = self.client.get("/api/v1/bots/status", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual([bot["name"] for bot in payload["bots"]], ["Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing"])
+        camat = next(bot for bot in payload["bots"] if bot["key"] == "pak_camat")
+        self.assertEqual(camat["status"], "online")
+        self.assertEqual(camat["discord_user_id"], "123456")
+
+    def test_setup_session_can_read_bot_status(self):
+        session = self.client.post("/api/v1/setup/session", json={"setup_pin": "2709"})
+        token = session.get_json()["token"]
+        response = self.client.get("/api/v1/bots/status", headers={"Authorization": "Bearer " + token})
+        self.assertEqual(response.status_code, 200)
 
 if __name__ == "__main__":
     unittest.main()

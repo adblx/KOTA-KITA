@@ -304,7 +304,6 @@ def bot_runtime_status():
         bots = [dict(_BOT_RUNTIME[key]) for key, _ in _BOT_RUNTIME_LABELS]
     return jsonify({"ok": True, "bots": bots, "updated_at": int(time.time())})
 
-
 @app.get("/api/v1/setup/status")
 def setup_status():
     with _db() as con:

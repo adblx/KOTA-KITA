@@ -23,7 +23,9 @@ The Android Control Center connects to this API; user accounts and passwords are
 - Keep the Wispbyte startup command as `python main.py`; the API starts alongside the bot supervisors.
 - The API listens on Wispbyte's `PORT` when supplied, otherwise `CONTROL_CENTER_API_PORT` (default `8080`).
 - Add `CONTROL_CENTER_SETUP_PIN=2709` to the private Wispbyte environment for the initial Setup bootstrap. Do not commit the real `.env`.
-- Health check: `/api/v1/health`. The APK's **Tes Koneksi** button checks this endpoint.
+- Health check: `/api/v1/health`. The APK checks this endpoint to verify backend reachability.
+- Live bot status: authenticated `GET /api/v1/bots/status` returns Pak Polisi, Pak Camat, AI Manager, and AI Marketing. `online` is reported only after Discord `on_ready`; disconnects report `reconnecting`, and stopped or failed clients report `offline`.
+- Bot status is read from the in-process supervisors. The API never receives or returns Discord bot tokens.
 - Setup creates the first Owner once. After that, account creation and management require an authenticated Owner session.
 - The API database is separate from the existing bot databases. Back it up with the other server data.
 

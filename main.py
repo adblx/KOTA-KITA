@@ -173,6 +173,7 @@ async def supervise_bot(label: str) -> None:
     loop = asyncio.get_running_loop()
 
     while True:
+        set_bot_runtime_status(label, "starting", "Supervisor sedang menyiapkan bot.")
         try:
             client, token, module = create_bot(label, restarting)
         except asyncio.CancelledError:
@@ -191,6 +192,7 @@ async def supervise_bot(label: str) -> None:
             continue
 
         if token in ACTIVE_TOKENS.values():
+            set_bot_runtime_status(label, "offline", "Token Discord duplikat; bot tidak dijalankan.")
             logging.critical(
                 "Token %s sama dengan token bot lain. "
                 "Bot ini tidak dijalankan; periksa token di environment.",
