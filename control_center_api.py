@@ -75,7 +75,11 @@ def _discover_bot_metadata():
             })
         except (OSError, SyntaxError, ValueError, TypeError):
             app.logger.warning("BOT_METADATA tidak valid atau tidak dapat dibaca: %s", path.name)
+    priority = {bot_id: index for index, (bot_id, _) in enumerate(_BOT_RUNTIME_LABELS)}
+    discovered.sort(key=lambda item: (priority.get(item["id"], len(priority)), item["name"].lower()))
     return discovered
+
+
 _BOT_RUNTIME = {
     key: {
         "key": key, "name": name, "status": "unknown",
