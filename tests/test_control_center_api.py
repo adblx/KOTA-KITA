@@ -11,6 +11,9 @@ class ControlCenterApiTests(unittest.TestCase):
         api.DB_PATH = Path(self.temp.name) / "control_center.sqlite3"
         api.SETUP_PIN = "2709"
         api._init_db()
+        with api._BOT_RUNTIME_LOCK:
+            for state in api._BOT_RUNTIME.values():
+                state.update({"status": "unknown", "detail": "Belum menerima status dari supervisor bot.", "updated_at": None, "discord_user_id": None})
         self.client = api.app.test_client()
 
     def tearDown(self):

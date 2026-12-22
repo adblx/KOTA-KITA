@@ -173,6 +173,7 @@ async def supervise_bot(label: str) -> None:
     loop = asyncio.get_running_loop()
 
     while True:
+        set_bot_runtime_status(label, "starting", "Supervisor sedang menyiapkan bot.")
         try:
             client, token, module = create_bot(label, restarting)
         except asyncio.CancelledError:
@@ -626,10 +627,6 @@ async def main() -> None:
         )
     else:
         selected_labels = labels
-
-    for label in labels:
-        if label not in selected_labels:
-            set_bot_runtime_status(label, "offline", "Tidak dijalankan pada konfigurasi TEST_MODE ini.")
 
     for label in labels:
         if label not in selected_labels:
