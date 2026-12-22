@@ -164,7 +164,9 @@ class ControlCenterApiTests(unittest.TestCase):
         payload = response.get_json()
         self.assertEqual([bot["name"] for bot in payload["bots"]], ["Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing"])
         camat = next(bot for bot in payload["bots"] if bot["key"] == "pak_camat")
-        self.assertEqual(camat["status"], "online")
+        self.assertEqual(camat["status"], "unknown")
+        self.assertEqual(camat["runtime_status"], "online")
+        self.assertEqual(camat["heartbeat_status"], "unknown")
         self.assertEqual(camat["discord_user_id"], "123456")
 
     def test_setup_session_can_read_bot_status(self):
