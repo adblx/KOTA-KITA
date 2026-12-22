@@ -527,7 +527,7 @@ def login():
     return jsonify({"ok": True, "token": token, "account": {
         "id": row["account_id"], "username": row["username"], "display_name": row["display_name"],
         "profile_photo": row["profile_photo"], "role": row["role"], "active": True,
-        "id": row["account_id"], "created_at": row["created_at"]
+        "created_at": row["created_at"]
     }})
 
 
