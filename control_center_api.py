@@ -476,7 +476,11 @@ def diagnostics_list():
         if access == "Setup":
             rows = con.execute("""
                 SELECT id,created_at,level,source,operation,code,message,endpoint
-                FROM cc_diagnostic_logs WHERE scope='setup'
+                FROM cc_diagnostic_logs
+                WHERE scope='setup'
+                  AND lower(source) NOT IN ('auth', 'login')
+                  AND lower(operation) NOT LIKE '%login%'
+                  AND lower(operation) NOT LIKE '%auth%'
                 ORDER BY id DESC LIMIT ?
             """, (limit,)).fetchall()
         else:
