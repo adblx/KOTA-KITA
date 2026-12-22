@@ -482,7 +482,11 @@ def diagnostics_list():
         else:
             rows = con.execute("""
                 SELECT id,created_at,level,source,operation,code,message,endpoint
-                FROM cc_diagnostic_logs ORDER BY id DESC LIMIT ?
+                FROM cc_diagnostic_logs
+                WHERE lower(source) NOT IN ('auth', 'login')
+                  AND lower(operation) NOT LIKE '%login%'
+                  AND lower(operation) NOT LIKE '%auth%'
+                ORDER BY id DESC LIMIT ?
             """, (limit,)).fetchall()
     return jsonify({"ok": True, "logs": [dict(row) for row in rows]})
 
