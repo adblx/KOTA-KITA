@@ -23,6 +23,7 @@ if not DB_PATH.is_absolute():
     DB_PATH = ROOT / DB_PATH
 SETUP_PIN = os.getenv("CONTROL_CENTER_SETUP_PIN", "").strip()
 TOKEN_TTL = max(300, int(os.getenv("CONTROL_CENTER_TOKEN_TTL", "43200")))
+OWNER_PUBLIC_USER_ID = "85171742709"
 app = Flask("kota_kita_control_center")
 _started = False
 _start_lock = threading.Lock()
@@ -75,6 +76,14 @@ def _db(timeout=15):
         con.close()
 
 
+def _new_public_user_id(con):
+    for _ in range(100):
+        value = str(secrets.randbelow(90_000_000_000) + 10_000_000_000)
+        if not con.execute("SELECT 1 FROM cc_accounts WHERE public_user_id=?", (value,)).fetchone():
+            return value
+    raise RuntimeError("Tidak dapat membuat ID Pengguna unik setelah beberapa percobaan.")
+
+
 def _init_db():
     with _db() as con:
         con.execute("""
@@ -86,6 +95,7 @@ def _init_db():
         con.execute("""
             CREATE TABLE IF NOT EXISTS cc_accounts (
                 account_id TEXT PRIMARY KEY,
+                public_user_id TEXT,
                 username TEXT NOT NULL COLLATE NOCASE UNIQUE,
                 display_name TEXT NOT NULL DEFAULT '',
                 profile_photo TEXT NOT NULL DEFAULT '',
@@ -110,6 +120,33 @@ def _init_db():
             con.execute('ALTER TABLE cc_accounts ADD COLUMN display_name TEXT NOT NULL DEFAULT ""')
         if "profile_photo" not in columns:
             con.execute('ALTER TABLE cc_accounts ADD COLUMN profile_photo TEXT NOT NULL DEFAULT ""')
+        if "public_user_id" not in columns:
+            con.execute("ALTER TABLE cc_accounts ADD COLUMN public_user_id TEXT")
+
+        # Assign stable public numeric IDs to legacy accounts without changing internal UUIDs.
+        rows = con.execute(
+            "SELECT account_id,role,public_user_id FROM cc_accounts ORDER BY created_at,account_id"
+        ).fetchall()
+        owner_fixed_assigned = False
+        for row in rows:
+            current_id = str(row["public_user_id"] or "")
+            if row["role"] == "Owner" and not owner_fixed_assigned:
+                collision = con.execute(
+                    "SELECT account_id FROM cc_accounts WHERE public_user_id=? AND account_id<>?",
+                    (OWNER_PUBLIC_USER_ID, row["account_id"])
+                ).fetchone()
+                if collision:
+                    con.execute("UPDATE cc_accounts SET public_user_id=? WHERE account_id=?",
+                                (_new_public_user_id(con), collision["account_id"]))
+                if current_id != OWNER_PUBLIC_USER_ID:
+                    con.execute("UPDATE cc_accounts SET public_user_id=? WHERE account_id=?",
+                                (OWNER_PUBLIC_USER_ID, row["account_id"]))
+                owner_fixed_assigned = True
+            elif not re.fullmatch(r"[0-9]{11}", current_id):
+                con.execute("UPDATE cc_accounts SET public_user_id=? WHERE account_id=?",
+                            (_new_public_user_id(con), row["account_id"]))
+
+        con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cc_accounts_public_user_id ON cc_accounts(public_user_id)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_cc_sessions_account ON cc_sessions(account_id)")
 
         con.execute("""
@@ -504,14 +541,14 @@ def setup_bootstrap():
         password_hash, password_salt = _hash_password(password)
         try:
             con.execute("""
-                INSERT INTO cc_accounts(account_id,username,display_name,role,password_hash,password_salt)
-                VALUES(?,?,?,'Owner',?,?)
-            """, (account_id, username, display_name, password_hash, password_salt))
+                INSERT INTO cc_accounts(account_id,public_user_id,username,display_name,role,password_hash,password_salt)
+                VALUES(?,?,?,?,'Owner',?,?)
+            """, (account_id, OWNER_PUBLIC_USER_ID, username, display_name, password_hash, password_salt))
         except sqlite3.IntegrityError:
             return _json_error("Username sudah digunakan.", 409)
     token = _issue_session(account_id)
     return jsonify({"ok": True, "message": "Owner pertama berhasil dibuat.", "token": token,
-                    "account": {"id": account_id, "username": username, "display_name": display_name, "role": "Owner", "active": True}}), 201
+                    "account": {"id": account_id, "user_id": OWNER_PUBLIC_USER_ID, "username": username, "display_name": display_name, "role": "Owner", "active": True}}), 201
 
 
 @app.post("/api/v1/auth/login")
@@ -525,7 +562,7 @@ def login():
         return _json_error("Username atau password salah, atau akun tidak aktif.", 401)
     token = _issue_session(row["account_id"])
     return jsonify({"ok": True, "token": token, "account": {
-        "id": row["account_id"], "username": row["username"], "display_name": row["display_name"],
+        "id": row["account_id"], "user_id": row["public_user_id"], "username": row["username"], "display_name": row["display_name"],
         "profile_photo": row["profile_photo"], "role": row["role"], "active": True,
         "created_at": row["created_at"]
     }})
@@ -544,7 +581,7 @@ def logout():
 @require_roles("Owner", "Pengurus", "Developer")
 def me():
     a = g.account
-    return jsonify({"ok": True, "account": {"id": a["account_id"], "username": a["username"], "display_name": a["display_name"],
+    return jsonify({"ok": True, "account": {"id": a["account_id"], "user_id": a["public_user_id"], "username": a["username"], "display_name": a["display_name"],
                     "profile_photo": a["profile_photo"], "role": a["role"], "active": bool(a["active"]),
                     "created_at": a["created_at"]}})
 
@@ -630,7 +667,8 @@ def update_profile():
     return jsonify({"ok": True, "account": {
         "id": updated["account_id"], "username": updated["username"],
         "display_name": updated["display_name"], "profile_photo": updated["profile_photo"],
-        "role": updated["role"], "active": bool(updated["active"])
+        "role": updated["role"], "active": bool(updated["active"]),
+        "user_id": g.account["public_user_id"]
     }})
 
 
@@ -639,11 +677,11 @@ def update_profile():
 def list_accounts():
     with _db() as con:
         rows = con.execute("""
-            SELECT account_id,username,display_name,role,active,created_at,updated_at
+            SELECT account_id,public_user_id,username,display_name,role,active,created_at,updated_at
             FROM cc_accounts ORDER BY created_at,username
         """).fetchall()
     return jsonify({"ok": True, "accounts": [
-        {"id": r["account_id"], "username": r["username"], "display_name": r["display_name"], "role": r["role"],
+        {"id": r["account_id"], "user_id": r["public_user_id"], "username": r["username"], "display_name": r["display_name"], "role": r["role"],
          "active": bool(r["active"]), "created_at": r["created_at"], "updated_at": r["updated_at"]}
         for r in rows
     ]})
@@ -669,14 +707,15 @@ def create_account():
     password_hash, password_salt = _hash_password(password)
     with _db() as con:
         try:
+            public_user_id = _new_public_user_id(con)
             con.execute("""
-                INSERT INTO cc_accounts(account_id,username,display_name,role,password_hash,password_salt)
-                VALUES(?,?,?,?,?,?)
-            """, (account_id, username, display_name, role, password_hash, password_salt))
+                INSERT INTO cc_accounts(account_id,public_user_id,username,display_name,role,password_hash,password_salt)
+                VALUES(?,?,?,?,?,?,?)
+            """, (account_id, public_user_id, username, display_name, role, password_hash, password_salt))
         except sqlite3.IntegrityError:
             return _json_error("Username sudah digunakan.", 409)
     return jsonify({"ok": True, "account": {
-        "id": account_id, "username": username, "display_name": display_name, "role": role, "active": True
+        "id": account_id, "user_id": public_user_id, "username": username, "display_name": display_name, "role": role, "active": True
     }}), 201
 
 
