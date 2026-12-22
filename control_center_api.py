@@ -285,7 +285,7 @@ def _current_account():
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     with _db() as con:
         row = con.execute("""
-            SELECT a.account_id,a.username,a.display_name,a.profile_photo,a.role,a.active,a.created_at,s.expires_at
+            SELECT a.account_id,a.public_user_id,a.username,a.display_name,a.profile_photo,a.role,a.active,a.created_at,s.expires_at
             FROM cc_sessions s JOIN cc_accounts a ON a.account_id=s.account_id
             WHERE s.token_hash=?
         """, (token_hash,)).fetchone()
