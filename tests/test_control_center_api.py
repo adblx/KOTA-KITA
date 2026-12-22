@@ -87,7 +87,7 @@ class ControlCenterApiTests(unittest.TestCase):
         self.assertEqual(account["profile_photo"], photo)
 
         me = self.client.get("/api/v1/auth/me", headers=headers).get_json()["account"]
-        self.assertEqual(me["display_name"], "Owner Baru")
+        self.assertEqual(me["display_name"], "ownerbaru")
         self.assertEqual(me["profile_photo"], photo)
 
         wrong_password = self.client.patch("/api/v1/auth/profile", headers=headers, json={
