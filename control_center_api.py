@@ -32,8 +32,8 @@ _PROCESS_STARTED_AT = time.monotonic()
 
 _BOT_RUNTIME_LOCK = threading.Lock()
 _BOT_RUNTIME_LABELS = (
-    ("pak_polisi", "Pak Polisi"),
     ("pak_camat", "Pak Camat"),
+    ("pak_polisi", "Pak Polisi"),
     ("ai_manager", "AI Manager"),
     ("ai_marketing", "AI Marketing"),
     ("kota_fm", "KOTA FM"),
@@ -501,6 +501,37 @@ def bot_runtime_status():
         "updated_at": int(time.time()),
         "uptime_seconds": max(0, int(time.monotonic() - _PROCESS_STARTED_AT)),
     })
+
+@app.patch("/api/v1/bots/<bot_id>/settings")
+@require_roles("Owner", "Developer")
+def update_bot_settings(bot_id):
+    bot = next((item for item in _discover_bot_metadata() if item["id"] == bot_id), None)
+    if bot is None:
+        return _json_error("Bot tidak ditemukan di folder server/bot.", 404)
+    body = request.get_json(silent=True) or {}
+    with _db() as con:
+        current = con.execute(
+            "SELECT enabled, icon FROM cc_bot_settings WHERE bot_id=?", (bot_id,)
+        ).fetchone()
+        enabled = bool(current["enabled"]) if current else True
+        icon = current["icon"] if current else None
+        if "enabled" in body:
+            if not isinstance(body["enabled"], bool):
+                return _json_error("enabled harus berupa boolean.", 400)
+            enabled = body["enabled"]
+        if "icon" in body:
+            icon = body["icon"]
+            if icon is not None and (
+                not isinstance(icon, str) or len(icon) > 1_000_000
+            ):
+                return _json_error("Icon harus berupa teks gambar yang valid atau null.", 400)
+        con.execute("""
+            INSERT INTO cc_bot_settings(bot_id, enabled, icon)
+            VALUES(?,?,?)
+            ON CONFLICT(bot_id) DO UPDATE SET enabled=excluded.enabled, icon=excluded.icon
+        """, (bot_id, int(enabled), icon))
+    return jsonify({"ok": True, "bot": {"id": bot_id, "enabled": enabled, "icon": icon}})
+
 
 @app.get("/api/v1/setup/status")
 def setup_status():
