@@ -1,4 +1,6 @@
 
+BOT_METADATA = {"id": "pak_polisi", "name": "Pak Polisi", "icon": None}
+
 # polisi.py
 
 import os
