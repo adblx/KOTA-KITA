@@ -248,7 +248,7 @@ def _current_account():
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     with _db() as con:
         row = con.execute("""
-            SELECT a.account_id,a.username,a.display_name,a.profile_photo,a.role,a.active,s.expires_at
+            SELECT a.account_id,a.username,a.display_name,a.profile_photo,a.role,a.active,a.created_at,s.expires_at
             FROM cc_sessions s JOIN cc_accounts a ON a.account_id=s.account_id
             WHERE s.token_hash=?
         """, (token_hash,)).fetchone()
@@ -526,7 +526,8 @@ def login():
     token = _issue_session(row["account_id"])
     return jsonify({"ok": True, "token": token, "account": {
         "id": row["account_id"], "username": row["username"], "display_name": row["display_name"],
-        "profile_photo": row["profile_photo"], "role": row["role"], "active": True
+        "profile_photo": row["profile_photo"], "role": row["role"], "active": True,
+        "id": row["account_id"], "created_at": row["created_at"]
     }})
 
 
@@ -544,7 +545,8 @@ def logout():
 def me():
     a = g.account
     return jsonify({"ok": True, "account": {"id": a["account_id"], "username": a["username"], "display_name": a["display_name"],
-                    "profile_photo": a["profile_photo"], "role": a["role"], "active": bool(a["active"])}})
+                    "profile_photo": a["profile_photo"], "role": a["role"], "active": bool(a["active"]),
+                    "created_at": a["created_at"]}})
 
 
 @app.patch("/api/v1/auth/profile")
