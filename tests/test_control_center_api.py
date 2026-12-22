@@ -78,11 +78,12 @@ class ControlCenterApiTests(unittest.TestCase):
 
         photo = __import__("base64").b64encode(b"\xff\xd8\xff" + b"fake-jpeg-payload").decode()
         updated = self.client.patch("/api/v1/auth/profile", headers=headers, json={
-            "display_name": "Owner Baru", "profile_photo": photo
+            "username": "ownerbaru", "profile_photo": photo
         })
         self.assertEqual(updated.status_code, 200)
         account = updated.get_json()["account"]
-        self.assertEqual(account["display_name"], "Owner Baru")
+        self.assertEqual(account["username"], "ownerbaru")
+        self.assertEqual(account["display_name"], "ownerbaru")
         self.assertEqual(account["profile_photo"], photo)
 
         me = self.client.get("/api/v1/auth/me", headers=headers).get_json()["account"]
@@ -104,11 +105,11 @@ class ControlCenterApiTests(unittest.TestCase):
         }).status_code, 401)
 
         old_login = self.client.post("/api/v1/auth/login", json={
-            "username": "owner1", "password": "securepass123"
+            "username": "ownerbaru", "password": "securepass123"
         })
         self.assertEqual(old_login.status_code, 401)
         new_login = self.client.post("/api/v1/auth/login", json={
-            "username": "owner1", "password": "newsecurepass123"
+            "username": "ownerbaru", "password": "newsecurepass123"
         })
         self.assertEqual(new_login.status_code, 200)
 

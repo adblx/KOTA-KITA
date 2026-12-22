@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -419,19 +420,24 @@ def me():
 @require_roles("Owner", "Pengurus", "Developer")
 def update_profile():
     body = request.get_json(silent=True) or {}
-    allowed = {"display_name", "profile_photo", "current_password", "new_password"}
+    allowed = {"username", "display_name", "profile_photo", "current_password", "new_password"}
     if not body or set(body) - allowed:
         return _json_error("Data perubahan profil tidak valid.", 400)
 
+    username = body.get("username")
     display_name = body.get("display_name")
     photo = body.get("profile_photo")
     current_password = str(body.get("current_password", ""))
     new_password = str(body.get("new_password", ""))
 
+    if username is not None:
+        username = str(username).strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{3,32}", username):
+            return _json_error("Username harus 3–32 karakter dan hanya boleh berisi huruf, angka, titik, garis bawah, atau tanda hubung.", 400)
     if display_name is not None:
         display_name = str(display_name).strip()
         if not display_name or len(display_name) > 60:
-            return _json_error("Nama pengguna wajib diisi dan maksimal 60 karakter.", 400)
+            return _json_error("Nama tampilan wajib diisi dan maksimal 60 karakter.", 400)
     if photo is not None:
         if not isinstance(photo, str) or len(photo) > 700_000:
             return _json_error("Foto profil terlalu besar atau tidak valid (maksimal sekitar 500 KB).", 400)
@@ -457,7 +463,10 @@ def update_profile():
 
         updates = []
         values = []
-        if display_name is not None:
+        if username is not None:
+            updates.extend(["username=?", "display_name=?"])
+            values.extend([username, username])
+        elif display_name is not None:
             updates.append("display_name=?")
             values.append(display_name)
         if photo is not None:
@@ -469,10 +478,13 @@ def update_profile():
             values.extend([password_hash, password_salt])
         if updates:
             values.append(g.account["account_id"])
-            con.execute(
-                f"UPDATE cc_accounts SET {', '.join(updates)}, updated_at=CURRENT_TIMESTAMP WHERE account_id=?",
-                values
-            )
+            try:
+                con.execute(
+                    f"UPDATE cc_accounts SET {', '.join(updates)}, updated_at=CURRENT_TIMESTAMP WHERE account_id=?",
+                    values
+                )
+            except sqlite3.IntegrityError:
+                return _json_error("Username sudah digunakan akun lain.", 409)
         if new_password:
             con.execute(
                 "DELETE FROM cc_sessions WHERE account_id=? AND token_hash<>?",
