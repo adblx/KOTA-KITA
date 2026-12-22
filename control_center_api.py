@@ -27,6 +27,7 @@ OWNER_PUBLIC_USER_ID = "85171742709"
 app = Flask("kota_kita_control_center")
 _started = False
 _start_lock = threading.Lock()
+_PROCESS_STARTED_AT = time.monotonic()
 
 _BOT_RUNTIME_LOCK = threading.Lock()
 _BOT_RUNTIME_LABELS = (
@@ -426,7 +427,8 @@ def bot_runtime_status():
         })
         bots.append(bot)
 
-    return jsonify({"ok": True, "bots": bots, "updated_at": int(time.time())})
+    return jsonify({"ok": True, "bots": bots, "updated_at": int(time.time()),
+                    "uptime_seconds": max(0, int(time.monotonic() - _PROCESS_STARTED_AT))})
 
 @app.get("/api/v1/setup/status")
 def setup_status():
