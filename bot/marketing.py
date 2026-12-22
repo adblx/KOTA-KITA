@@ -2,6 +2,8 @@
 """Standalone Bot Marketing: audit, analysis, and draft generation."""
 
 from __future__ import annotations
+BOT_METADATA = {"id": "ai_marketing", "name": "AI Marketing", "icon": None}
+
 
 import asyncio
 import hashlib

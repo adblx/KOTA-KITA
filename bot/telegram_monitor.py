@@ -1,5 +1,7 @@
 """Standalone Owner-only Telegram monitor for four Healthchecks.io checks."""
 from __future__ import annotations
+BOT_METADATA = {"id": "telegram_monitor", "name": "KOTA KITA Monitor", "icon": None}
+
 
 import asyncio
 import logging

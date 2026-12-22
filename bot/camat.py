@@ -1,4 +1,6 @@
 from __future__ import annotations
+BOT_METADATA = {"id": "pak_camat", "name": "Pak Camat", "icon": None}
+
 
 import asyncio
 import logging

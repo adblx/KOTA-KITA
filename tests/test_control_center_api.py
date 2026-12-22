@@ -2,6 +2,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import control_center_api as api
@@ -162,12 +163,40 @@ class ControlCenterApiTests(unittest.TestCase):
         response = self.client.get("/api/v1/bots/status", headers=headers)
         self.assertEqual(response.status_code, 200)
         payload = response.get_json()
-        self.assertEqual([bot["name"] for bot in payload["bots"]], ["Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing"])
+        self.assertEqual([bot["name"] for bot in payload["bots"]], ["Pak Camat", "Pak Polisi", "AI Manager", "AI Marketing", "KOTA FM", "KOTA KITA Monitor"])
+        self.assertEqual(payload["bot_count"], 6)
+        self.assertIsNone(next(bot for bot in payload["bots"] if bot["id"] == "kota_fm")["icon"])
         camat = next(bot for bot in payload["bots"] if bot["key"] == "pak_camat")
         self.assertEqual(camat["status"], "unknown")
         self.assertEqual(camat["runtime_status"], "online")
         self.assertEqual(camat["heartbeat_status"], "unknown")
         self.assertEqual(camat["discord_user_id"], "123456")
+
+    def test_registry_ignores_python_helpers_without_literal_metadata(self):
+        with tempfile.TemporaryDirectory() as root_dir:
+            bot_dir = Path(root_dir) / "bot"
+            bot_dir.mkdir()
+            (bot_dir / "registered.py").write_text('BOT_METADATA = {"id": "registered_bot", "name": "Registered Bot", "icon": None}\n', encoding="utf-8")
+            (bot_dir / "helper.py").write_text("def helper(): return True\n", encoding="utf-8")
+            (bot_dir / "dynamic.py").write_text("BOT_METADATA = build_metadata()\n", encoding="utf-8")
+            (bot_dir / "backup.py.bak").write_text("BOT_METADATA = {}\n", encoding="utf-8")
+            with patch.object(api, "ROOT", Path(root_dir)):
+                found = api._discover_bot_metadata()
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["id"], "registered_bot")
+        self.assertIsNone(found[0]["icon"])
+
+    def test_disabling_bot_keeps_it_listed_offline_and_icon_setting_is_persisted(self):
+        created = self.client.post("/api/v1/setup/bootstrap", json={"setup_pin": "2709", "username": "owner1", "password": "securepass123"}).get_json()
+        headers = {"Authorization": "Bearer " + created["token"]}
+        changed = self.client.patch("/api/v1/bots/kota_fm/settings", headers=headers, json={"enabled": False, "icon": None})
+        self.assertEqual(changed.status_code, 200)
+        response = self.client.get("/api/v1/bots/status", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        fm = next(bot for bot in response.get_json()["bots"] if bot["id"] == "kota_fm")
+        self.assertFalse(fm["enabled"])
+        self.assertEqual(fm["status"], "offline")
+        self.assertIsNone(fm["icon"])
 
     def test_setup_session_can_read_bot_status(self):
         session = self.client.post("/api/v1/setup/session", json={"setup_pin": "2709"})
@@ -201,8 +230,11 @@ class ControlCenterApiTests(unittest.TestCase):
         response = self.client.get("/api/v1/bots/status", headers=headers)
         self.assertEqual(response.status_code, 200)
         bots = response.get_json()["bots"]
-        self.assertTrue(all(bot["status"] == "online" for bot in bots))
-        self.assertTrue(all(bot["heartbeat_status"] == "up" for bot in bots))
+        discord_bots = [bot for bot in bots if bot["id"] in {"pak_polisi", "pak_camat", "ai_manager", "ai_marketing"}]
+        self.assertEqual(len(discord_bots), 4)
+        self.assertTrue(all(bot["status"] == "online" for bot in discord_bots))
+        self.assertTrue(all(bot["heartbeat_status"] == "up" for bot in discord_bots))
+        self.assertEqual({bot["id"]: bot["status"] for bot in bots if bot["id"] in {"kota_fm", "telegram_monitor"}}, {"kota_fm": "offline", "telegram_monitor": "offline"})
 
         with sqlite3.connect(monitor_db) as con:
             con.execute("UPDATE check_state SET status='grace' WHERE check_name='Pak Camat'")

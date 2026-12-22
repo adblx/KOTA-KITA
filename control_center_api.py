@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import base64
 import hashlib
 import hmac
@@ -31,11 +32,54 @@ _PROCESS_STARTED_AT = time.monotonic()
 
 _BOT_RUNTIME_LOCK = threading.Lock()
 _BOT_RUNTIME_LABELS = (
-    ("pak_polisi", "Pak Polisi"),
     ("pak_camat", "Pak Camat"),
+    ("pak_polisi", "Pak Polisi"),
     ("ai_manager", "AI Manager"),
     ("ai_marketing", "AI Marketing"),
+    ("kota_fm", "KOTA FM"),
+    ("telegram_monitor", "KOTA KITA Monitor"),
 )
+_HEALTHCHECK_BOT_IDS = {"pak_polisi", "pak_camat", "ai_manager", "ai_marketing"}
+
+
+def _discover_bot_metadata():
+    """Read literal BOT_METADATA declarations without importing or executing bot modules."""
+    directory = ROOT / "bot"
+    discovered = []
+    if not directory.is_dir():
+        return discovered
+    for path in sorted(directory.glob("*.py")):
+        if path.name == "__init__.py":
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            metadata = None
+            for node in tree.body:
+                if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    if any(isinstance(target, ast.Name) and target.id == "BOT_METADATA" for target in targets):
+                        metadata = ast.literal_eval(node.value)
+                        break
+            if not isinstance(metadata, dict):
+                continue
+            bot_id = str(metadata.get("id", "")).strip()
+            name = str(metadata.get("name", "")).strip()
+            if not re.fullmatch(r"[a-z0-9_]{2,64}", bot_id) or not name:
+                continue
+            icon = metadata.get("icon")
+            if icon is not None and not isinstance(icon, str):
+                icon = None
+            discovered.append({
+                "id": bot_id, "name": name, "file": path.name,
+                "icon": icon, "enabled": True,
+            })
+        except (OSError, SyntaxError, ValueError, TypeError):
+            app.logger.warning("BOT_METADATA tidak valid atau tidak dapat dibaca: %s", path.name)
+    priority = {bot_id: index for index, (bot_id, _) in enumerate(_BOT_RUNTIME_LABELS)}
+    discovered.sort(key=lambda item: (priority.get(item["id"], len(priority)), item["name"].lower()))
+    return discovered
+
+
 _BOT_RUNTIME = {
     key: {
         "key": key, "name": name, "status": "unknown",
@@ -171,6 +215,13 @@ def _init_db():
             )
         """)
         con.execute("CREATE INDEX IF NOT EXISTS idx_cc_diagnostic_created ON cc_diagnostic_logs(id DESC)")
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS cc_bot_settings (
+                bot_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                icon TEXT
+            )
+        """)
 
 
 def _json_error(message: str, status: int):
@@ -384,51 +435,115 @@ def bot_runtime_status():
         return _json_error("Silakan login untuk melihat status bot.", 401)
 
     with _BOT_RUNTIME_LOCK:
-        runtime_bots = [dict(_BOT_RUNTIME[key]) for key, _ in _BOT_RUNTIME_LABELS]
+        runtime_by_id = {key: dict(value) for key, value in _BOT_RUNTIME.items()}
+
+    discovered = _discover_bot_metadata()
+    with _db() as con:
+        settings = {
+            row["bot_id"]: dict(row)
+            for row in con.execute("SELECT bot_id, enabled, icon FROM cc_bot_settings")
+        }
 
     bots = []
-    for bot in runtime_bots:
-        heartbeat = _read_healthchecks_state(bot["name"])
-        runtime_status = bot["status"]
-        heartbeat_status = heartbeat["status"]
-
-        # Discord lifecycle events provide immediate reconnecting/starting signals.
-        # A bot is ONLINE only when both Discord is ready and its existing heartbeat is UP.
-        if runtime_status == "offline" or heartbeat_status == "down":
+    for metadata in discovered:
+        bot_id = metadata["id"]
+        setting = settings.get(bot_id, {})
+        enabled = bool(setting.get("enabled", metadata["enabled"]))
+        icon = setting.get("icon") if setting.get("icon") is not None else metadata["icon"]
+        runtime = runtime_by_id.get(bot_id, {})
+        runtime_status = runtime.get("status", "offline")
+        heartbeat_status = None
+        heartbeat_last_ping = None
+        heartbeat_updated_at = None
+        if not enabled:
             status = "offline"
-        elif runtime_status == "reconnecting" or heartbeat_status == "grace":
-            status = "reconnecting"
-        elif runtime_status in {"starting", "connecting"}:
-            status = runtime_status
-        elif runtime_status == "online" and heartbeat_status == "up":
-            status = "online"
+            detail = "Bot dinonaktifkan."
+        elif runtime_status in {"offline", "unknown"}:
+            status = "offline"
+            detail = runtime.get("detail") or "Bot belum dijalankan oleh supervisor."
+        elif bot_id in _HEALTHCHECK_BOT_IDS:
+            heartbeat = _read_healthchecks_state(metadata["name"])
+            heartbeat_status = heartbeat["status"]
+            heartbeat_last_ping = heartbeat["last_ping"]
+            heartbeat_updated_at = heartbeat["updated_at"]
+            if runtime_status == "reconnecting" or heartbeat_status == "grace":
+                status = "reconnecting"
+            elif runtime_status in {"starting", "connecting"}:
+                status = runtime_status
+            elif runtime_status == "online" and heartbeat_status == "up":
+                status = "online"
+            elif heartbeat_status == "down":
+                status = "offline"
+            else:
+                status = "unknown"
+            detail = runtime.get("detail", "")
+            heartbeat_label = {
+                "up": "UP", "grace": "GRACE (heartbeat terlambat)",
+                "down": "DOWN", "paused": "PAUSED", "new": "NEW",
+                "unknown": "UNKNOWN",
+            }.get(heartbeat_status, "UNKNOWN")
+            detail = (detail + " " if detail else "") + f"Healthchecks: {heartbeat_label}."
+            if heartbeat["stale"]:
+                detail += " Data monitoring belum diperbarui; status heartbeat tidak dapat dipastikan."
         else:
-            status = "unknown"
+            status = runtime_status if runtime_status in {"starting", "connecting", "online", "reconnecting"} else "offline"
+            detail = runtime.get("detail", "")
 
-        heartbeat_label = {
-            "up": "UP",
-            "grace": "GRACE (heartbeat terlambat)",
-            "down": "DOWN",
-            "paused": "PAUSED",
-            "new": "NEW",
-            "unknown": "UNKNOWN",
-        }.get(heartbeat_status, "UNKNOWN")
-        detail = bot["detail"]
-        detail = (detail + " " if detail else "") + f"Healthchecks: {heartbeat_label}."
-        if heartbeat["stale"]:
-            detail += " Data monitoring belum diperbarui; status heartbeat tidak dapat dipastikan."
-        bot.update({
+        bots.append({
+            "id": bot_id,
+            "key": bot_id,
+            "name": metadata["name"],
+            "file": metadata["file"],
+            "icon": icon,
+            "enabled": enabled,
             "status": status,
             "runtime_status": runtime_status,
+            "detail": str(detail)[:300],
             "heartbeat_status": heartbeat_status,
-            "heartbeat_last_ping": heartbeat["last_ping"],
-            "heartbeat_updated_at": heartbeat["updated_at"],
-            "detail": detail[:300],
+            "heartbeat_last_ping": heartbeat_last_ping,
+            "heartbeat_updated_at": heartbeat_updated_at,
+            "updated_at": runtime.get("updated_at"),
+            "discord_user_id": runtime.get("discord_user_id"),
         })
-        bots.append(bot)
 
-    return jsonify({"ok": True, "bots": bots, "updated_at": int(time.time()),
-                    "uptime_seconds": max(0, int(time.monotonic() - _PROCESS_STARTED_AT))})
+    return jsonify({
+        "ok": True, "bots": bots, "bot_count": len(bots),
+        "online_count": sum(1 for bot in bots if bot["status"] == "online"),
+        "offline_count": sum(1 for bot in bots if bot["status"] == "offline"),
+        "updated_at": int(time.time()),
+        "uptime_seconds": max(0, int(time.monotonic() - _PROCESS_STARTED_AT)),
+    })
+
+@app.patch("/api/v1/bots/<bot_id>/settings")
+@require_roles("Owner", "Developer")
+def update_bot_settings(bot_id):
+    bot = next((item for item in _discover_bot_metadata() if item["id"] == bot_id), None)
+    if bot is None:
+        return _json_error("Bot tidak ditemukan di folder server/bot.", 404)
+    body = request.get_json(silent=True) or {}
+    with _db() as con:
+        current = con.execute(
+            "SELECT enabled, icon FROM cc_bot_settings WHERE bot_id=?", (bot_id,)
+        ).fetchone()
+        enabled = bool(current["enabled"]) if current else True
+        icon = current["icon"] if current else None
+        if "enabled" in body:
+            if not isinstance(body["enabled"], bool):
+                return _json_error("enabled harus berupa boolean.", 400)
+            enabled = body["enabled"]
+        if "icon" in body:
+            icon = body["icon"]
+            if icon is not None and (
+                not isinstance(icon, str) or len(icon) > 1_000_000
+            ):
+                return _json_error("Icon harus berupa teks gambar yang valid atau null.", 400)
+        con.execute("""
+            INSERT INTO cc_bot_settings(bot_id, enabled, icon)
+            VALUES(?,?,?)
+            ON CONFLICT(bot_id) DO UPDATE SET enabled=excluded.enabled, icon=excluded.icon
+        """, (bot_id, int(enabled), icon))
+    return jsonify({"ok": True, "bot": {"id": bot_id, "enabled": enabled, "icon": icon}})
+
 
 @app.get("/api/v1/setup/status")
 def setup_status():
