@@ -426,6 +426,7 @@ def prepare_primary_database() -> None:
 async def supervise_telegram_monitor() -> None:
     """Run Telegram Monitor independently; retry configuration and runtime failures."""
     while True:
+        set_bot_runtime_status("Telegram Monitor", "starting", "Menyiapkan Telegram Monitor.")
         try:
             from bot.telegram_monitor import TelegramMonitor, load_settings
 
@@ -434,17 +435,20 @@ async def supervise_telegram_monitor() -> None:
                 "Konfigurasi Telegram Monitor berhasil dimuat. "
                 "Memulai monitor..."
             )
-
+            set_bot_runtime_status("Telegram Monitor", "connecting", "Menghubungkan Telegram Monitor.")
+            set_bot_runtime_status("Telegram Monitor", "online", "Telegram Monitor berjalan.")
             await TelegramMonitor(settings).run()
-
+            set_bot_runtime_status("Telegram Monitor", "offline", "Telegram Monitor berhenti.")
             logging.warning(
                 "Telegram Monitor berhenti tanpa error; mencoba kembali dalam 30 detik."
             )
 
         except asyncio.CancelledError:
+            set_bot_runtime_status("Telegram Monitor", "offline", "Telegram Monitor dihentikan.")
             raise
 
-        except Exception:
+        except Exception as exc:
+            set_bot_runtime_status("Telegram Monitor", "offline", f"Telegram Monitor gagal: {type(exc).__name__}.")
             logging.exception(
                 "Telegram Monitor gagal. Empat bot Discord tetap berjalan; "
                 "monitor akan dicoba kembali dalam 30 detik."
@@ -528,10 +532,12 @@ async def supervise_kota_fm_process(shutdown_event: asyncio.Event) -> None:
 
     while not shutdown_event.is_set():
         if not kota_fm_enabled():
+            set_bot_runtime_status("KOTA FM", "offline", "KOTA FM dinonaktifkan melalui KOTA_FM_ENABLED.")
             logging.info("KOTA FM dinonaktifkan melalui KOTA_FM_ENABLED.")
             return
 
         if not os.getenv("KOTA_FM_TOKEN", "").strip():
+            set_bot_runtime_status("KOTA FM", "offline", "KOTA_FM_TOKEN belum diatur.")
             logging.error(
                 "KOTA FM belum dijalankan: KOTA_FM_TOKEN belum diisi. "
                 "Empat bot utama tetap berjalan."
@@ -562,21 +568,25 @@ async def supervise_kota_fm_process(shutdown_event: asyncio.Event) -> None:
                 env=build_kota_fm_environment(),
                 start_new_session=(os.name == "posix"),
             )
+            set_bot_runtime_status("KOTA FM", "online", "Proses radio KOTA FM berjalan.")
             logging.info(
                 "KOTA FM berjalan sebagai proses terpisah (PID=%s).",
                 process.pid,
             )
             return_code = await process.wait()
+            set_bot_runtime_status("KOTA FM", "offline", f"Proses KOTA FM berhenti (exit_code={return_code}).")
             logging.warning(
                 "Proses KOTA FM berhenti (exit_code=%s). "
                 "Bot utama tidak ikut dihentikan.",
                 return_code,
             )
         except asyncio.CancelledError:
+            set_bot_runtime_status("KOTA FM", "offline", "Proses KOTA FM dihentikan.")
             if process is not None:
                 await stop_kota_fm_process(process)
             raise
-        except Exception:
+        except Exception as exc:
+            set_bot_runtime_status("KOTA FM", "offline", f"KOTA FM gagal: {type(exc).__name__}.")
             logging.exception(
                 "KOTA FM gagal dijalankan; hanya proses KOTA FM yang akan dicoba ulang."
             )
@@ -599,7 +609,7 @@ async def main() -> None:
     start_control_center_api()
     await asyncio.to_thread(prepare_primary_database)
     labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
-    for label in labels:
+    for label in (*labels, "KOTA FM", "Telegram Monitor"):
         set_bot_runtime_status(label, "offline", "Belum dijalankan oleh supervisor.")
     shutdown_event = asyncio.Event()
     tasks = []
