@@ -53,6 +53,7 @@ def _init_db():
             CREATE TABLE IF NOT EXISTS cc_accounts (
                 account_id TEXT PRIMARY KEY,
                 username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                display_name TEXT NOT NULL DEFAULT '',
                 role TEXT NOT NULL CHECK(role IN ('Owner','Pengurus','Developer')),
                 password_hash TEXT NOT NULL,
                 password_salt TEXT NOT NULL,
@@ -69,6 +70,9 @@ def _init_db():
                 created_at INTEGER NOT NULL
             )
         """)
+        columns = {row["name"] for row in con.execute("PRAGMA table_info(cc_accounts)")}
+        if "display_name" not in columns:
+            con.execute('ALTER TABLE cc_accounts ADD COLUMN display_name TEXT NOT NULL DEFAULT ""')
         con.execute("CREATE INDEX IF NOT EXISTS idx_cc_sessions_account ON cc_sessions(account_id)")
 
         con.execute("""
@@ -343,10 +347,13 @@ def setup_bootstrap():
         return _json_error("PIN Setup tidak valid.", 401)
     username = str(body.get("username", "")).strip()
     password = str(body.get("password", ""))
+    display_name = str(body.get("display_name", username)).strip() or username
     if len(username) < 3 or len(username) > 32:
         return _json_error("Username harus 3–32 karakter.", 400)
     if len(password) < 8 or len(password) > 128:
         return _json_error("Password harus 8–128 karakter.", 400)
+    if len(display_name) > 60:
+        return _json_error("Nama pengguna maksimal 60 karakter.", 400)
     with _db() as con:
         con.execute("BEGIN IMMEDIATE")
         exists = con.execute("SELECT 1 FROM cc_accounts WHERE role='Owner' LIMIT 1").fetchone()
@@ -362,14 +369,14 @@ def setup_bootstrap():
         password_hash, password_salt = _hash_password(password)
         try:
             con.execute("""
-                INSERT INTO cc_accounts(account_id,username,role,password_hash,password_salt)
-                VALUES(?,?,'Owner',?,?)
-            """, (account_id, username, password_hash, password_salt))
+                INSERT INTO cc_accounts(account_id,username,display_name,role,password_hash,password_salt)
+                VALUES(?,?,?,'Owner',?,?)
+            """, (account_id, username, display_name, password_hash, password_salt))
         except sqlite3.IntegrityError:
             return _json_error("Username sudah digunakan.", 409)
     token = _issue_session(account_id)
     return jsonify({"ok": True, "message": "Owner pertama berhasil dibuat.", "token": token,
-                    "account": {"id": account_id, "username": username, "role": "Owner", "active": True}}), 201
+                    "account": {"id": account_id, "username": username, "display_name": display_name, "role": "Owner", "active": True}}), 201
 
 
 @app.post("/api/v1/auth/login")
@@ -383,7 +390,7 @@ def login():
         return _json_error("Username atau password salah, atau akun tidak aktif.", 401)
     token = _issue_session(row["account_id"])
     return jsonify({"ok": True, "token": token, "account": {
-        "id": row["account_id"], "username": row["username"], "role": row["role"], "active": True
+        "id": row["account_id"], "username": row["username"], "display_name": row["display_name"], "role": row["role"], "active": True
     }})
 
 
@@ -400,7 +407,7 @@ def logout():
 @require_roles("Owner", "Pengurus", "Developer")
 def me():
     a = g.account
-    return jsonify({"ok": True, "account": {"id": a["account_id"], "username": a["username"],
+    return jsonify({"ok": True, "account": {"id": a["account_id"], "username": a["username"], "display_name": a["display_name"],
                     "role": a["role"], "active": bool(a["active"])}})
 
 
@@ -409,11 +416,11 @@ def me():
 def list_accounts():
     with _db() as con:
         rows = con.execute("""
-            SELECT account_id,username,role,active,created_at,updated_at
+            SELECT account_id,username,display_name,role,active,created_at,updated_at
             FROM cc_accounts ORDER BY created_at,username
         """).fetchall()
     return jsonify({"ok": True, "accounts": [
-        {"id": r["account_id"], "username": r["username"], "role": r["role"],
+        {"id": r["account_id"], "username": r["username"], "display_name": r["display_name"], "role": r["role"],
          "active": bool(r["active"]), "created_at": r["created_at"], "updated_at": r["updated_at"]}
         for r in rows
     ]})
@@ -426,24 +433,27 @@ def create_account():
     username = str(body.get("username", "")).strip()
     password = str(body.get("password", ""))
     role = str(body.get("role", ""))
+    display_name = str(body.get("display_name", username)).strip() or username
     if len(username) < 3 or len(username) > 32:
         return _json_error("Username harus 3–32 karakter.", 400)
     if len(password) < 8 or len(password) > 128:
         return _json_error("Password harus 8–128 karakter.", 400)
     if role not in {"Owner", "Pengurus", "Developer"}:
         return _json_error("Role tidak valid.", 400)
+    if len(display_name) > 60:
+        return _json_error("Nama pengguna maksimal 60 karakter.", 400)
     account_id = str(uuid.uuid4())
     password_hash, password_salt = _hash_password(password)
     with _db() as con:
         try:
             con.execute("""
-                INSERT INTO cc_accounts(account_id,username,role,password_hash,password_salt)
-                VALUES(?,?,?,?,?)
-            """, (account_id, username, role, password_hash, password_salt))
+                INSERT INTO cc_accounts(account_id,username,display_name,role,password_hash,password_salt)
+                VALUES(?,?,?,?,?,?)
+            """, (account_id, username, display_name, role, password_hash, password_salt))
         except sqlite3.IntegrityError:
             return _json_error("Username sudah digunakan.", 409)
     return jsonify({"ok": True, "account": {
-        "id": account_id, "username": username, "role": role, "active": True
+        "id": account_id, "username": username, "display_name": display_name, "role": role, "active": True
     }}), 201
 
 
