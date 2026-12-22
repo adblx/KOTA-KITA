@@ -512,20 +512,7 @@ def notifications_list():
         """, (limit,)).fetchall()
     return jsonify({"ok": True, "notifications": [dict(row) for row in rows]})
 
-@app.get("/api/v1/notifications")
-@require_roles("Owner", "Pengurus", "Developer")
-def notifications_list():
-    limit = min(100, max(1, request.args.get("limit", default=50, type=int)))
-    with _db() as con:
-        rows = con.execute("""
-            SELECT id,created_at,level,source,operation,code,message,endpoint
-            FROM cc_diagnostic_logs
-            WHERE lower(source) NOT IN ('auth', 'login')
-              AND lower(operation) NOT LIKE '%login%'
-              AND lower(operation) NOT LIKE '%auth%'
-            ORDER BY id DESC LIMIT ?
-        """, (limit,)).fetchall()
-    return jsonify({"ok": True, "notifications": [dict(row) for row in rows]})
+
 
 @app.post("/api/v1/diagnostics")
 def diagnostics_create():
