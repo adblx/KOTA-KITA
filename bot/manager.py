@@ -1,4 +1,6 @@
 """Factory for the existing AI Worker Manager bot."""
+
+BOT_METADATA = {"id": "ai_manager", "name": "AI Manager", "icon": None}
 import logging
 import os
 from pathlib import Path
