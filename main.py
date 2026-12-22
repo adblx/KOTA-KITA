@@ -192,6 +192,7 @@ async def supervise_bot(label: str) -> None:
             continue
 
         if token in ACTIVE_TOKENS.values():
+            set_bot_runtime_status(label, "offline", "Token Discord duplikat; bot tidak dijalankan.")
             logging.critical(
                 "Token %s sama dengan token bot lain. "
                 "Bot ini tidak dijalankan; periksa token di environment.",
