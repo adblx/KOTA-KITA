@@ -448,6 +448,9 @@ def bot_runtime_status():
         icon = setting.get("icon") if setting.get("icon") is not None else metadata["icon"]
         runtime = runtime_by_id.get(bot_id, {})
         runtime_status = runtime.get("status", "offline")
+        heartbeat_status = None
+        heartbeat_last_ping = None
+        heartbeat_updated_at = None
         if not enabled:
             status = "offline"
             detail = "Bot dinonaktifkan."
@@ -457,6 +460,8 @@ def bot_runtime_status():
         elif bot_id in _HEALTHCHECK_BOT_IDS:
             heartbeat = _read_healthchecks_state(metadata["name"])
             heartbeat_status = heartbeat["status"]
+            heartbeat_last_ping = heartbeat["last_ping"]
+            heartbeat_updated_at = heartbeat["updated_at"]
             if runtime_status == "reconnecting" or heartbeat_status == "grace":
                 status = "reconnecting"
             elif runtime_status in {"starting", "connecting"}:
@@ -490,6 +495,9 @@ def bot_runtime_status():
             "status": status,
             "runtime_status": runtime_status,
             "detail": str(detail)[:300],
+            "heartbeat_status": heartbeat_status,
+            "heartbeat_last_ping": heartbeat_last_ping,
+            "heartbeat_updated_at": heartbeat_updated_at,
             "updated_at": runtime.get("updated_at"),
             "discord_user_id": runtime.get("discord_user_id"),
         })
