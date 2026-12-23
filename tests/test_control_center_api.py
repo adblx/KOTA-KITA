@@ -230,7 +230,7 @@ class ControlCenterApiTests(unittest.TestCase):
         response = self.client.get("/api/v1/bots/status", headers={"Authorization": "Bearer " + token})
         self.assertEqual(response.status_code, 200)
 
-    def test_bot_status_requires_both_discord_runtime_and_existing_healthchecks_heartbeat(self):
+    def test_discord_runtime_remains_authoritative_when_healthchecks_is_missing_or_down(self):
         created = self.client.post("/api/v1/setup/bootstrap", json={
             "setup_pin": "2709", "username": "owner1", "password": "securepass123"
         }).get_json()
@@ -268,9 +268,18 @@ class ControlCenterApiTests(unittest.TestCase):
 
         response = self.client.get("/api/v1/bots/status", headers=headers)
         bots = {bot["name"]: bot for bot in response.get_json()["bots"]}
-        self.assertEqual(bots["Pak Camat"]["status"], "reconnecting")
-        self.assertEqual(bots["AI Manager"]["status"], "offline")
+        self.assertEqual(bots["Pak Camat"]["status"], "online")
+        self.assertEqual(bots["Pak Camat"]["heartbeat_status"], "grace")
+        self.assertEqual(bots["AI Manager"]["status"], "online")
+        self.assertEqual(bots["AI Manager"]["heartbeat_status"], "down")
         self.assertEqual(bots["Pak Polisi"]["status"], "online")
+
+        # Discord disconnect remains visible even while the secondary
+        # Healthchecks signal is healthy or delayed.
+        api.set_bot_runtime_status("Pak Camat", "reconnecting", "Discord disconnected.")
+        response = self.client.get("/api/v1/bots/status", headers=headers)
+        bots = {bot["name"]: bot for bot in response.get_json()["bots"]}
+        self.assertEqual(bots["Pak Camat"]["status"], "reconnecting")
 
 
     def test_bot_runtime_lifecycle_records_each_transition_and_suppresses_heartbeats(self):
