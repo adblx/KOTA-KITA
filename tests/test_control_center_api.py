@@ -77,6 +77,31 @@ class ControlCenterApiTests(unittest.TestCase):
         deleted = self.client.delete(f"/api/v1/accounts/{account_id}", headers=headers)
         self.assertEqual(deleted.status_code, 200)
 
+    def test_login_accepts_username_or_unique_display_name(self):
+        self.client.post("/api/v1/setup/bootstrap", json={
+            "setup_pin": "2709", "username": "owner1", "display_name": "Nama Owner",
+            "password": "securepass123"
+        })
+        by_username = self.client.post("/api/v1/auth/login", json={
+            "username": "owner1", "password": "securepass123"
+        })
+        by_display_name = self.client.post("/api/v1/auth/login", json={
+            "username": "Nama Owner", "password": "securepass123"
+        })
+        self.assertEqual(by_username.status_code, 200)
+        self.assertEqual(by_display_name.status_code, 200)
+
+        self.client.post("/api/v1/accounts", headers={
+            "Authorization": "Bearer " + by_username.get_json()["token"]
+        }, json={
+            "username": "pengurus1", "display_name": "Nama Owner",
+            "password": "password123", "role": "Pengurus"
+        })
+        ambiguous = self.client.post("/api/v1/auth/login", json={
+            "username": "Nama Owner", "password": "securepass123"
+        })
+        self.assertEqual(ambiguous.status_code, 401)
+
     def test_profile_photo_name_and_password_update(self):
         created = self.client.post("/api/v1/setup/bootstrap", json={
             "setup_pin": "2709", "username": "owner1", "password": "securepass123"
