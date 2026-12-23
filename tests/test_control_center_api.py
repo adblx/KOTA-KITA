@@ -291,9 +291,9 @@ class ControlCenterApiTests(unittest.TestCase):
             if item["source"] == "bot_runtime" and item["operation"] == "runtime_status"
         ]
         self.assertEqual(len(events), 3)
-        self.assertIn("Proses dihentikan.", events[0]["message"])
+        self.assertIn("Koneksi terputus.", events[0]["message"])
         self.assertIn("Discord ready.", events[1]["message"])
-        self.assertIn("Koneksi terputus.", events[2]["message"])
+        self.assertIn("Proses dihentikan.", events[2]["message"])
 
         notifications = self.client.get("/api/v1/notifications", headers=headers)
         self.assertEqual(notifications.status_code, 200)
