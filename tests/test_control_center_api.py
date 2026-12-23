@@ -272,5 +272,37 @@ class ControlCenterApiTests(unittest.TestCase):
         self.assertEqual(bots["AI Manager"]["status"], "offline")
         self.assertEqual(bots["Pak Polisi"]["status"], "online")
 
+
+    def test_bot_runtime_lifecycle_records_each_transition_and_suppresses_heartbeats(self):
+        created = self.client.post("/api/v1/setup/bootstrap", json={
+            "setup_pin": "2709", "username": "owner1", "password": "securepass123"
+        }).get_json()
+        headers = {"Authorization": "Bearer " + created["token"]}
+
+        api.set_bot_runtime_status("Pak Camat", "offline", "Proses dihentikan.")
+        api.set_bot_runtime_status("Pak Camat", "offline", "Heartbeat offline berulang.")
+        api.set_bot_runtime_status("Pak Camat", "online", "Discord ready.")
+        api.set_bot_runtime_status("Pak Camat", "offline", "Koneksi terputus.")
+
+        response = self.client.get("/api/v1/diagnostics", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        events = [
+            item for item in response.get_json()["logs"]
+            if item["source"] == "bot_runtime" and item["operation"] == "runtime_status"
+        ]
+        self.assertEqual(len(events), 3)
+        self.assertIn("Proses dihentikan.", events[0]["message"])
+        self.assertIn("Discord ready.", events[1]["message"])
+        self.assertIn("Koneksi terputus.", events[2]["message"])
+
+        notifications = self.client.get("/api/v1/notifications", headers=headers)
+        self.assertEqual(notifications.status_code, 200)
+        notification_events = [
+            item for item in notifications.get_json()["notifications"]
+            if item["source"] == "bot_runtime" and item["operation"] == "runtime_status"
+        ]
+        self.assertEqual([item["id"] for item in notification_events],
+                         [item["id"] for item in events])
+
 if __name__ == "__main__":
     unittest.main()
