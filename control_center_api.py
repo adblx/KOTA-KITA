@@ -509,25 +509,18 @@ def bot_runtime_status():
             heartbeat_status = heartbeat["status"]
             heartbeat_last_ping = heartbeat["last_ping"]
             heartbeat_updated_at = heartbeat["updated_at"]
-            if runtime_status == "reconnecting" or heartbeat_status == "grace":
-                status = "reconnecting"
-            elif runtime_status in {"starting", "connecting"}:
-                status = runtime_status
-            elif runtime_status == "online" and heartbeat_status == "up":
-                status = "online"
-            elif heartbeat_status == "down":
-                status = "offline"
-            else:
-                status = "unknown"
+            # Discord runtime is authoritative. Healthchecks is supplemental:
+            # missing, stale, delayed, or failed pings must not override a ready client.
+            status = runtime_status
             detail = runtime.get("detail", "")
             heartbeat_label = {
                 "up": "UP", "grace": "GRACE (heartbeat terlambat)",
                 "down": "DOWN", "paused": "PAUSED", "new": "NEW",
                 "unknown": "UNKNOWN",
             }.get(heartbeat_status, "UNKNOWN")
-            detail = (detail + " " if detail else "") + f"Healthchecks: {heartbeat_label}."
+            detail = (detail + " " if detail else "") + f"Healthchecks tambahan: {heartbeat_label}."
             if heartbeat["stale"]:
-                detail += " Data monitoring belum diperbarui; status heartbeat tidak dapat dipastikan."
+                detail += " Data Healthchecks belum diperbarui; status Discord tetap mengikuti runtime bot."
         else:
             status = runtime_status if runtime_status in {"starting", "connecting", "online", "reconnecting"} else "offline"
             detail = runtime.get("detail", "")
