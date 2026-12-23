@@ -696,10 +696,20 @@ def setup_bootstrap():
 @app.post("/api/v1/auth/login")
 def login():
     body = request.get_json(silent=True) or {}
-    username = str(body.get("username", "")).strip()
+    identifier = str(body.get("username", body.get("identifier", ""))).strip()
     password = str(body.get("password", ""))
     with _db() as con:
-        row = con.execute("SELECT * FROM cc_accounts WHERE username=? COLLATE NOCASE", (username,)).fetchone()
+        # Prefer an exact login username. Otherwise accept a unique display name.
+        row = con.execute(
+            "SELECT * FROM cc_accounts WHERE username=? COLLATE NOCASE",
+            (identifier,)
+        ).fetchone()
+        if row is None:
+            matches = con.execute(
+                "SELECT * FROM cc_accounts WHERE display_name=? COLLATE NOCASE ORDER BY created_at,account_id LIMIT 2",
+                (identifier,)
+            ).fetchall()
+            row = matches[0] if len(matches) == 1 else None
     if not row or not row["active"] or not _verify_password(password, row["password_hash"], row["password_salt"]):
         return _json_error("Username atau password salah, atau akun tidak aktif.", 401)
     token = _issue_session(row["account_id"])
