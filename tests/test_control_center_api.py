@@ -193,7 +193,7 @@ class ControlCenterApiTests(unittest.TestCase):
         self.assertEqual(payload["bot_count"], 6)
         self.assertIsNone(next(bot for bot in payload["bots"] if bot["id"] == "kota_fm")["icon"])
         camat = next(bot for bot in payload["bots"] if bot["key"] == "pak_camat")
-        self.assertEqual(camat["status"], "unknown")
+        self.assertEqual(camat["status"], "online")
         self.assertEqual(camat["runtime_status"], "online")
         self.assertEqual(camat["heartbeat_status"], "unknown")
         self.assertEqual(camat["discord_user_id"], "123456")
