@@ -509,9 +509,8 @@ def bot_runtime_status():
             heartbeat_status = heartbeat["status"]
             heartbeat_last_ping = heartbeat["last_ping"]
             heartbeat_updated_at = heartbeat["updated_at"]
-            # Discord runtime is authoritative. Healthchecks is a secondary signal:
-            # missing, stale, delayed, or failed pings must not mark a ready Discord
-            # client as offline/unknown (or a live reconnect as a different state).
+            # Discord runtime is authoritative. Healthchecks is supplemental:
+            # missing, stale, delayed, or failed pings must not override a ready client.
             status = runtime_status
             detail = runtime.get("detail", "")
             heartbeat_label = {
