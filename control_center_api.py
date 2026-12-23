@@ -91,14 +91,27 @@ _BOT_RUNTIME = {
 
 
 def set_bot_runtime_status(label, status, detail="", discord_user_id=None):
-    """Publish live bot lifecycle state from the main process to the API."""
+    """Publish lifecycle state for any bot registered through BOT_METADATA."""
     key = str(label).strip().lower().replace(" ", "_")
-    if key not in _BOT_RUNTIME:
-        return False
     if status not in {"starting", "connecting", "online", "reconnecting", "offline"}:
         raise ValueError("Invalid bot runtime status")
+
+    # Resolve either the stable metadata ID or the display name used by supervisors.
+    for metadata in _discover_bot_metadata():
+        if key in {metadata["id"], metadata["name"].strip().lower().replace(" ", "_")}:
+            key = metadata["id"]
+            break
+
     with _BOT_RUNTIME_LOCK:
-        _BOT_RUNTIME[key].update({
+        state = _BOT_RUNTIME.setdefault(key, {
+            "key": key,
+            "name": str(label).strip(),
+            "status": "unknown",
+            "detail": "Belum menerima status dari supervisor bot.",
+            "updated_at": None,
+            "discord_user_id": None,
+        })
+        state.update({
             "status": status,
             "detail": str(detail)[:180],
             "updated_at": int(time.time()),
@@ -451,16 +464,19 @@ def bot_runtime_status():
         enabled = bool(setting.get("enabled", metadata["enabled"]))
         icon = setting.get("icon") if setting.get("icon") is not None else metadata["icon"]
         runtime = runtime_by_id.get(bot_id, {})
-        runtime_status = runtime.get("status", "offline")
+        runtime_status = runtime.get("status", "unknown")
         heartbeat_status = None
         heartbeat_last_ping = None
         heartbeat_updated_at = None
         if not enabled:
             status = "offline"
             detail = "Bot dinonaktifkan."
-        elif runtime_status in {"offline", "unknown"}:
+        elif runtime_status == "offline":
             status = "offline"
-            detail = runtime.get("detail") or "Bot belum dijalankan oleh supervisor."
+            detail = runtime.get("detail") or "Supervisor melaporkan bot tidak aktif."
+        elif runtime_status == "unknown":
+            status = "unknown"
+            detail = runtime.get("detail") or "Belum ada laporan runtime dari supervisor bot."
         elif bot_id in _HEALTHCHECK_BOT_IDS:
             heartbeat = _read_healthchecks_state(metadata["name"])
             heartbeat_status = heartbeat["status"]
