@@ -91,32 +91,59 @@ _BOT_RUNTIME = {
 
 
 def set_bot_runtime_status(label, status, detail="", discord_user_id=None):
-    """Publish lifecycle state for any bot registered through BOT_METADATA."""
+    """Publish lifecycle state and persist each genuine transition as its own event."""
     key = str(label).strip().lower().replace(" ", "_")
     if status not in {"starting", "connecting", "online", "reconnecting", "offline"}:
         raise ValueError("Invalid bot runtime status")
 
+    bot_name = str(label).strip()
     # Resolve either the stable metadata ID or the display name used by supervisors.
     for metadata in _discover_bot_metadata():
         if key in {metadata["id"], metadata["name"].strip().lower().replace(" ", "_")}:
             key = metadata["id"]
+            bot_name = metadata["name"]
             break
 
     with _BOT_RUNTIME_LOCK:
         state = _BOT_RUNTIME.setdefault(key, {
             "key": key,
-            "name": str(label).strip(),
+            "name": bot_name,
             "status": "unknown",
             "detail": "Belum menerima status dari supervisor bot.",
             "updated_at": None,
             "discord_user_id": None,
         })
+        previous_status = state.get("status", "unknown")
         state.update({
+            "name": bot_name,
             "status": status,
             "detail": str(detail)[:180],
             "updated_at": int(time.time()),
             "discord_user_id": str(discord_user_id) if discord_user_id else None,
         })
+
+    # Heartbeats/repeated supervisor reports must not flood the event history.
+    if previous_status != status:
+        labels = {
+            "starting": "mulai dijalankan",
+            "connecting": "sedang menghubungkan ke Discord",
+            "online": "berhasil online",
+            "reconnecting": "sedang menyambungkan ulang",
+            "offline": "offline",
+        }
+        level = "info" if status == "online" else (
+            "error" if status == "offline" else "warning"
+        )
+        reason = str(detail).strip() or "Tidak ada keterangan tambahan dari supervisor."
+        _record_diagnostic(
+            level,
+            "bot_runtime",
+            "runtime_status",
+            "BOT_" + status.upper(),
+            f"{bot_name} {labels[status]}. Penyebab/keterangan: {reason}",
+            "",
+            "system",
+        )
     return True
 
 
