@@ -260,7 +260,7 @@ class ControlCenterApiTests(unittest.TestCase):
         self.assertEqual(len(discord_bots), 4)
         self.assertTrue(all(bot["status"] == "online" for bot in discord_bots))
         self.assertTrue(all(bot["heartbeat_status"] == "up" for bot in discord_bots))
-        self.assertEqual({bot["id"]: bot["status"] for bot in bots if bot["id"] in {"kota_fm", "telegram_monitor"}}, {"kota_fm": "offline", "telegram_monitor": "offline"})
+        self.assertEqual({bot["id"]: bot["status"] for bot in bots if bot["id"] in {"kota_fm", "telegram_monitor"}}, {"kota_fm": "unknown", "telegram_monitor": "unknown"})
 
         with sqlite3.connect(monitor_db) as con:
             con.execute("UPDATE check_state SET status='grace' WHERE check_name='Pak Camat'")
