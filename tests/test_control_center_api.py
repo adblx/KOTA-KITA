@@ -282,6 +282,25 @@ class ControlCenterApiTests(unittest.TestCase):
         self.assertEqual(bots["Pak Camat"]["status"], "reconnecting")
 
 
+    def test_notifications_expire_clear_and_keep_logs(self):
+        token = self.client.post("/api/v1/setup/bootstrap", json={
+            "setup_pin": "2709", "username": "owner1", "password": "securepass123"
+        }).get_json()["token"]
+        headers = {"Authorization": f"Bearer {token}"}
+        for status in ("online", "reconnecting", "online", "online"):
+            api.set_bot_runtime_status("Pak Camat", status, "uji")
+        api.set_bot_runtime_status("Pak Polisi", "offline", "Gagal login Discord: LoginFailure")
+        items = self.client.get("/api/v1/notifications", headers=headers).get_json()["notifications"]
+        self.assertEqual([i["code"] for i in items], ["BOT_OFFLINE", "BOT_ONLINE", "BOT_RECONNECTING", "BOT_ONLINE"])
+        self.assertEqual(items[0]["category"], "fatal")
+        with api._db() as con:
+            con.execute("UPDATE cc_notifications SET created_at=datetime('now','-8 days') WHERE id=?", (items[-1]["id"],))
+        self.assertEqual(len(self.client.get("/api/v1/notifications", headers=headers).get_json()["notifications"]), 3)
+        self.assertEqual(self.client.delete("/api/v1/notifications").status_code, 401)
+        self.assertEqual(self.client.delete("/api/v1/notifications", headers=headers).get_json()["deleted"], 3)
+        self.assertEqual(self.client.get("/api/v1/notifications", headers=headers).get_json()["notifications"], [])
+        self.assertTrue(self.client.get("/api/v1/diagnostics", headers=headers).get_json()["logs"])
+
     def test_bot_runtime_lifecycle_records_each_transition_and_suppresses_heartbeats(self):
         created = self.client.post("/api/v1/setup/bootstrap", json={
             "setup_pin": "2709", "username": "owner1", "password": "securepass123"
