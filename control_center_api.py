@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+import binascii
 import os
 import re
 import secrets
@@ -16,6 +17,7 @@ from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 
+from ai_workers import camat_welcome
 from flask import Flask, g, jsonify, request
 
 ROOT = Path(__file__).resolve().parent
@@ -259,6 +261,16 @@ def _init_db():
             )
         """)
         con.execute("CREATE INDEX IF NOT EXISTS idx_cc_diagnostic_created ON cc_diagnostic_logs(id DESC)")
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS cc_feature_settings (
+                bot_id TEXT NOT NULL,
+                feature TEXT NOT NULL,
+                data TEXT NOT NULL,
+                media BLOB,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (bot_id, feature)
+            )
+        """)
         con.execute("""
             CREATE TABLE IF NOT EXISTS cc_notifications (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -733,6 +745,93 @@ def notifications_clear():
     with _db() as con:
         deleted = con.execute("DELETE FROM cc_notifications").rowcount
     return jsonify({"ok": True, "deleted": deleted})
+
+
+def get_feature(bot_id, feature):
+    """Nilai aktif (default + tersimpan) dan media. Dipakai API dan bot."""
+    values = {key: default for key, _, _, default in camat_welcome.features()[feature]["fields"]}
+    row = None
+    try:
+        with _db(timeout=2) as con:
+            row = con.execute("SELECT data,media FROM cc_feature_settings WHERE bot_id=? AND feature=?",
+                              (bot_id, feature)).fetchone()
+    except sqlite3.Error:
+        app.logger.exception("Gagal membaca pengaturan %s/%s; memakai default", bot_id, feature)
+    if row:
+        values.update({k: v for k, v in json.loads(row["data"]).items() if k in values})
+    return values, (row["media"] if row else None)
+
+
+def _decode_media(value):
+    try:
+        data = base64.b64decode(str(value), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("Data gambar tidak valid.") from exc
+    return data, camat_welcome.check_media(data)
+
+
+@app.get("/api/v1/settings/bots/pak_camat")
+@require_roles("Owner", "Developer")
+def camat_settings_list():
+    result = []
+    for feature, spec in camat_welcome.features().items():
+        values, media = get_feature("pak_camat", feature)
+        result.append({
+            "id": feature, "name": spec["name"], "hint": spec["hint"], "has_media": spec["media"],
+            "media": base64.b64encode(media).decode() if media else "",
+            "fields": [{"key": k, "label": label, "type": kind, "value": values[k]}
+                       for k, label, kind, _ in spec["fields"]],
+        })
+    return jsonify({"ok": True, "features": result})
+
+
+@app.put("/api/v1/settings/bots/pak_camat/<feature>")
+@require_roles("Owner", "Developer")
+def camat_settings_save(feature):
+    spec = camat_welcome.features().get(feature)
+    if not spec:
+        return _json_error("Fitur tidak dikenal.", 404)
+    body = request.get_json(silent=True) or {}
+    values, media = get_feature("pak_camat", feature)
+    for key, label, kind, _ in spec["fields"]:
+        if key not in body.get("values", {}):
+            continue
+        value = body["values"][key]
+        if kind == "toggle":
+            if not isinstance(value, bool):
+                return _json_error(f"{label} harus aktif/nonaktif.", 400)
+        else:
+            limit = 100 if kind == "text" else 1800
+            if not isinstance(value, str) or not value.strip() or len(value) > limit:
+                return _json_error(f"{label} wajib diisi, maksimal {limit} karakter.", 400)
+        values[key] = value
+    if spec["media"] and "media" in body:
+        if body["media"]:
+            try:
+                media, _ = _decode_media(body["media"])
+            except ValueError as exc:
+                return _json_error(str(exc), 400)
+        else:
+            media = None
+    with _db() as con:
+        con.execute("""
+            INSERT INTO cc_feature_settings(bot_id,feature,data,media) VALUES('pak_camat',?,?,?)
+            ON CONFLICT(bot_id,feature) DO UPDATE SET data=excluded.data, media=excluded.media,
+                updated_at=CURRENT_TIMESTAMP
+        """, (feature, json.dumps(values, ensure_ascii=False), media))
+    return jsonify({"ok": True})
+
+
+@app.post("/api/v1/settings/bots/pak_camat/welcome/preview")
+@require_roles("Owner", "Developer")
+def camat_welcome_preview():
+    body = request.get_json(silent=True) or {}
+    try:
+        media, _ = _decode_media(body.get("media", ""))
+        image, extension = camat_welcome.render(media, None, "Nama Member")
+    except ValueError as exc:
+        return _json_error(str(exc), 400)
+    return jsonify({"ok": True, "mime": "image/" + extension, "image": base64.b64encode(image).decode()})
 
 
 @app.post("/api/v1/diagnostics")

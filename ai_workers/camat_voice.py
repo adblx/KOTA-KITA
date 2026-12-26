@@ -6,6 +6,8 @@ import logging
 import time
 
 import discord
+
+from ai_workers.camat_welcome import fill
 from discord.ext import tasks
 
 from ai_workers.camat_config import LEVEL_UP_CHANNEL_ID
@@ -23,6 +25,11 @@ from ai_workers.rank import (
 
 async def announce_level_up(bot, member, track):
     try:
+        from control_center_api import get_feature
+        settings, _ = await asyncio.to_thread(get_feature, "pak_camat", "levelup")
+        if not settings["enabled"]:
+            return
+
         chat_points, voice_points = await asyncio.to_thread(
             get_member_points,
             member.guild.id,
@@ -49,7 +56,8 @@ async def announce_level_up(bot, member, track):
             return
 
         await channel.send(
-            f"🎉 {member.mention} naik level **{track.upper()}**! Selamat, Warga Kota!",
+            fill(settings["message"], nama=member.mention, jalur=track.upper()),
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True),
             file=discord.File(
                 card,
                 filename=f"level-up-{track}-{member.id}.png",
