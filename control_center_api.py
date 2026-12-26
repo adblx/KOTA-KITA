@@ -142,7 +142,9 @@ def set_bot_runtime_status(label, status, detail="", discord_user_id=None):
             "bot_runtime",
             "runtime_status",
             "BOT_" + status.upper(),
-            f"{bot_name} {labels[status]}. Penyebab/keterangan: {reason}",
+            f"{bot_name} {labels[status]}." + (
+                f" Penyebab/keterangan: {reason}" if status in {"offline", "reconnecting"} else ""
+            ),
             "",
             "system",
         )
@@ -341,7 +343,10 @@ def _event_category(row):
 
 
 def _event_dict(row):
-    return {**dict(row), "category": _event_category(row)}
+    item = {**dict(row), "category": _event_category(row)}
+    if item["level"].lower() == "info":  # juga membersihkan catatan lama
+        item["message"] = item["message"].split(" Penyebab/keterangan:", 1)[0]
+    return item
 
 
 def _record_diagnostic(level, source, operation, code, message, endpoint="", scope="system"):
