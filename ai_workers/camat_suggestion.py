@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import discord
 
-from ai_workers.camat_welcome import setting
+from ai_workers.camat_welcome import setting_with_media
 from ai_workers.config import (
     CAMAT_SUGGESTION_CHANNEL_ID,
     CAMAT_SUGGESTION_INTAKE_CHANNEL_ID,
@@ -52,19 +53,24 @@ async def _send_suggestion_message(
         f"{created_at.strftime('%d/%m/%Y')} "
         f"{created_at.hour}:{created_at.strftime('%M')}"
     )
+    options, icon = await setting_with_media("suggestion")
     embed = discord.Embed(
-        title=(await setting("suggestion"))["title"],
+        title=options["title"],
         description=suggestion,
         color=discord.Color.gold(),
     )
     embed.add_field(name="Pengirim", value=display_name, inline=False)
-    embed.set_footer(
-        text=f"KOTA KITA | Kotak Saran • {timestamp_text}"
-    )
+    footer = {"text": f"{options['footer']} • {timestamp_text}"}
+    extra = {}
+    if icon:
+        footer["icon_url"] = "attachment://footer.png"
+        extra["file"] = discord.File(io.BytesIO(icon), filename="footer.png")
+    embed.set_footer(**footer)
 
     try:
         sent = await channel.send(
             embed=embed,
+            **extra,
             view=SuggestionPanelView() if add_suggestion_button else None,
             allowed_mentions=discord.AllowedMentions.none(),
         )
@@ -103,7 +109,7 @@ async def publish_suggestion(
     anonymous: bool = False,
 ) -> discord.Message | None:
     """Publish publicly; privately record the real sender for anonymous suggestions."""
-    if not (await setting("suggestion"))["enabled"]:
+    if not (await setting_with_media("suggestion"))[0]["enabled"]:
         return None
     public_channel = await _get_text_channel(
         bot, CAMAT_SUGGESTION_INTAKE_CHANNEL_ID
@@ -260,7 +266,7 @@ async def ensure_suggestion_panel(bot: discord.Client) -> None:
                 continue
 
             if any(
-                embed.footer and "Kotak Saran" in (embed.footer.text or "")
+                any(field.name == "Pengirim" for field in embed.fields)
                 for embed in message.embeds
             ):
                 latest_suggestion = message

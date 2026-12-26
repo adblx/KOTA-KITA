@@ -6,7 +6,6 @@ import logging
 
 import discord
 
-from .camat_welcome import fill, setting
 from .config import Settings
 from .database import Database
 
@@ -613,14 +612,8 @@ class RoleCreationService:
             )
             return
 
-        text = await setting("role_creation")
-        if not text["enabled"]:
-            await message.reply("Fitur buat role sedang dinonaktifkan di Pengaturan.")
-            return
-
         await message.reply(
-            fill(text["message"], role=role_name),
-            allowed_mentions=discord.AllowedMentions.none(),
+            "Sebutkan tujuan role melalui formulir berikut:",
             view=RolePurposeLaunchView(
                 self,
                 message.guild.id,

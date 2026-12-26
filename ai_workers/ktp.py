@@ -480,7 +480,8 @@ def generate_ktp(
     rank_name: str,
     profile: dict | None = None,
     gender_verified: bool = False,
-) -> io.BytesIO:
+    overlay: bool = False,
+):
     """
     Membuat gambar KTP warga.
 
@@ -540,6 +541,10 @@ def generate_ktp(
         ],
         fill=(67, 143, 197, 22),
     )
+
+    if overlay:  # latar dari Pengaturan: buang latar bawaan
+        image = Image.new("RGBA", (W, H), (0, 0, 0, 60))
+        draw = ImageDraw.Draw(image, "RGBA")
 
     # HEADER
     draw.text(
@@ -883,6 +888,9 @@ def generate_ktp(
         fill=(194, 215, 235),
         anchor="mm",
     )
+
+    if overlay:
+        return image.resize((OUTPUT_WIDTH, OUTPUT_HEIGHT), Image.Resampling.LANCZOS)
 
     final_image = image.convert("RGB").resize(
         (OUTPUT_WIDTH, OUTPUT_HEIGHT),

@@ -207,6 +207,36 @@ async def on_member_join(member):
         logging.exception("Gagal mengirim DM ke %s.", member)
 
 
+async def on_member_remove(member):
+    if member.bot:
+        return
+    values, media = await camat_welcome.setting_with_media("goodbye")
+    if not values["enabled"]:
+        return
+    channel = member.guild.get_channel(WELCOME_CHANNEL_ID)
+    if not isinstance(channel, discord.TextChannel):
+        logging.error("Channel perpisahan tidak ditemukan.")
+        return
+    template = values["message"]
+    if "{nama}" not in template:
+        template += " {nama}"
+    options = {"allowed_mentions": discord.AllowedMentions.none()}
+    if media:
+        try:
+            avatar = await member.display_avatar.with_size(256).read()
+            image, extension = await asyncio.to_thread(
+                camat_welcome.render, media, avatar, member.display_name, "GOODBYE")
+            options["file"] = discord.File(io.BytesIO(image), filename=f"goodbye.{extension}")
+        except Exception:
+            logging.exception("Gambar perpisahan gagal dibuat; mengirim teks saja.")
+    try:
+        await channel.send(camat_welcome.fill(
+            template, nama=f"**{discord.utils.escape_markdown(member.display_name)}**",
+            server=member.guild.name), **options)
+    except discord.HTTPException:
+        logging.exception("Gagal mengirim pesan perpisahan.")
+
+
 async def handle_resend_commands(bot, message, command):
     if message.author.id != OWNER_ID:
         await message.reply("⛔ Perintah ini khusus Owner server.")

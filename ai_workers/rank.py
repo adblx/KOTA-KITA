@@ -380,7 +380,7 @@ def _rounded_avatar(image, size):
 
 
 def render_level_card(member, chat_points, voice_points, avatar_bytes=None,
-                       badge_bytes=None, announcement_track=None):
+                       badge_bytes=None, announcement_track=None, overlay=False):
     """Render kartu rank Kota Kita bergaya glass; perhitungan rank tetap utuh."""
     # ==================================================
     # PENGATURAN VISUAL KARTU (ubah nilai di bagian ini)
@@ -548,6 +548,10 @@ def render_level_card(member, chat_points, voice_points, avatar_bytes=None,
             logging.exception(
                 "Gagal merender ornamen badge tengah."
             )
+
+    if overlay:  # latar dari Pengaturan: buang latar bawaan
+        base = Image.new("RGBA", (W, H), (3, 10, 22, 60))
+        draw = d = ImageDraw.Draw(base, "RGBA")
 
     panel_alpha = max(0, min(255, int(GLASS_PANEL_OPACITY)))
 
@@ -757,6 +761,8 @@ def render_level_card(member, chat_points, voice_points, avatar_bytes=None,
     text_center("KOTA KITA • GUNAKAN RANK UNTUK MELIHAT PROFIL WARGA",
                 (W//2, 620), _rank_font(12, True), muted)
 
+    if overlay:
+        return base
     output = io.BytesIO()
     base.convert("RGB").save(output, format="PNG", optimize=True)
     output.seek(0)
@@ -1017,9 +1023,20 @@ async def handle_rank(message):
         await message.reply("Bot tidak memiliki data Level Warga.")
         return
     chat_points, voice_points = get_member_points(message.guild.id, target.id)
+    from ai_workers.camat_welcome import compose, setting_with_media
     try:
         avatar_bytes = await target.display_avatar.with_size(256).read()
-        card = await create_level_card(target, chat_points, voice_points, avatar_bytes)
+        _, background = await setting_with_media("rank")
+        extension = "png"
+        if background:
+            total_level = calculate_level(chat_points + voice_points)[0]
+            badge = await fetch_rank_badge(total_level, message.guild)
+            foreground = await asyncio.to_thread(
+                render_level_card, target, chat_points, voice_points, avatar_bytes, badge, None, True)
+            image, extension = await asyncio.to_thread(compose, background, foreground, (800, 450))
+            card = io.BytesIO(image)
+        else:
+            card = await create_level_card(target, chat_points, voice_points, avatar_bytes)
     except Exception:
         logging.exception("Gagal membuat kartu level untuk member %s", target.id)
         await message.reply(
@@ -1028,14 +1045,15 @@ async def handle_rank(message):
         )
         return
     await message.reply(
-        file=discord.File(card, filename=f"level-warga-{target.id}.png"),
+        file=discord.File(card, filename=f"level-warga-{target.id}.{extension}"),
         mention_author=False
     )
 
 
 async def handle_leaderboard(message):
-    from ai_workers.camat_welcome import setting
-    title = (await setting("rank"))["title"]
+    from ai_workers.camat_welcome import render_leaderboard, setting_with_media
+    _, background = await setting_with_media("leaderboard")
+    title = "🏆 **LEADERBOARD LEVEL WARGA**"
     with get_exp_connection() as conn:
         rows = conn.execute("""
             SELECT user_id, chat_points, voice_points,
@@ -1046,6 +1064,18 @@ async def handle_leaderboard(message):
     if not rows:
         await message.reply("Belum ada data poin warga.")
         return
+    if background:
+        entries = []
+        for row in rows:
+            member = message.guild.get_member(row["user_id"])
+            entries.append((member.display_name if member else f"Member {row['user_id']}", row["total_points"],
+                            calculate_level(row["chat_points"])[0], calculate_level(row["voice_points"])[0]))
+        try:
+            image, extension = await asyncio.to_thread(render_leaderboard, background, title, entries)
+            await message.reply(file=discord.File(io.BytesIO(image), filename=f"leaderboard.{extension}"))
+            return
+        except Exception:
+            logging.exception("Gagal membuat gambar leaderboard; mengirim teks.")
     lines = [title, ""]
     medals = ["🥇", "🥈", "🥉"]
     for index, row in enumerate(rows):

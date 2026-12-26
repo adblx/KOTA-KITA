@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import time
 
 import discord
 
-from ai_workers.camat_welcome import fill
+from ai_workers.camat_welcome import fill, render
 from discord.ext import tasks
 
 from ai_workers.camat_config import LEVEL_UP_CHANNEL_ID
@@ -26,7 +27,7 @@ from ai_workers.rank import (
 async def announce_level_up(bot, member, track):
     try:
         from control_center_api import get_feature
-        settings, _ = await asyncio.to_thread(get_feature, "pak_camat", "levelup")
+        settings, template = await asyncio.to_thread(get_feature, "pak_camat", "levelup")
         if not settings["enabled"]:
             return
 
@@ -38,13 +39,14 @@ async def announce_level_up(bot, member, track):
 
         avatar_bytes = await member.display_avatar.with_size(256).read()
 
-        card = await create_level_card(
-            member,
-            chat_points,
-            voice_points,
-            avatar_bytes,
-            track,
-        )
+        extension = "png"
+        if template:
+            image, extension = await asyncio.to_thread(
+                render, template, avatar_bytes, member.display_name, "LEVEL UP")
+            card = io.BytesIO(image)
+        else:
+            card = await create_level_card(
+                member, chat_points, voice_points, avatar_bytes, track)
 
         channel = member.guild.get_channel(LEVEL_UP_CHANNEL_ID)
 
@@ -60,7 +62,7 @@ async def announce_level_up(bot, member, track):
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True),
             file=discord.File(
                 card,
-                filename=f"level-up-{track}-{member.id}.png",
+                filename=f"level-up-{track}-{member.id}.{extension}",
             ),
         )
 
