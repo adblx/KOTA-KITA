@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+import binascii
 import os
 import re
 import secrets
@@ -16,6 +17,7 @@ from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 
+from ai_workers import camat_welcome
 from flask import Flask, g, jsonify, request
 
 ROOT = Path(__file__).resolve().parent
@@ -142,7 +144,9 @@ def set_bot_runtime_status(label, status, detail="", discord_user_id=None):
             "bot_runtime",
             "runtime_status",
             "BOT_" + status.upper(),
-            f"{bot_name} {labels[status]}. Penyebab/keterangan: {reason}",
+            f"{bot_name} {labels[status]}." + (
+                f" Penyebab/keterangan: {reason}" if status in {"offline", "reconnecting"} else ""
+            ),
             "",
             "system",
         )
@@ -258,6 +262,26 @@ def _init_db():
         """)
         con.execute("CREATE INDEX IF NOT EXISTS idx_cc_diagnostic_created ON cc_diagnostic_logs(id DESC)")
         con.execute("""
+            CREATE TABLE IF NOT EXISTS cc_feature_settings (
+                bot_id TEXT NOT NULL,
+                feature TEXT NOT NULL,
+                data TEXT NOT NULL,
+                media BLOB,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (bot_id, feature)
+            )
+        """)
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS cc_role_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                names TEXT NOT NULL,
+                permissions TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'MENUNGGU',
+                result TEXT NOT NULL DEFAULT ''
+            )
+        """)
+        con.execute("""
             CREATE TABLE IF NOT EXISTS cc_notifications (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -341,7 +365,10 @@ def _event_category(row):
 
 
 def _event_dict(row):
-    return {**dict(row), "category": _event_category(row)}
+    item = {**dict(row), "category": _event_category(row)}
+    if item["level"].lower() == "info":  # juga membersihkan catatan lama
+        item["message"] = item["message"].split(" Penyebab/keterangan:", 1)[0]
+    return item
 
 
 def _record_diagnostic(level, source, operation, code, message, endpoint="", scope="system"):
@@ -728,6 +755,172 @@ def notifications_clear():
     with _db() as con:
         deleted = con.execute("DELETE FROM cc_notifications").rowcount
     return jsonify({"ok": True, "deleted": deleted})
+
+
+def get_feature(bot_id, feature):
+    """Nilai aktif (default + tersimpan) dan media. Dipakai API dan bot."""
+    values = {key: default for key, _, _, default in camat_welcome.features()[feature]["fields"]}
+    row = None
+    try:
+        with _db(timeout=2) as con:
+            row = con.execute("SELECT data,media FROM cc_feature_settings WHERE bot_id=? AND feature=?",
+                              (bot_id, feature)).fetchone()
+    except sqlite3.Error:
+        app.logger.exception("Gagal membaca pengaturan %s/%s; memakai default", bot_id, feature)
+    if row:
+        values.update({k: v for k, v in json.loads(row["data"]).items() if k in values})
+    return values, (row["media"] if row else None)
+
+
+def _decode_media(value):
+    try:
+        data = base64.b64decode(str(value), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("Data gambar tidak valid.") from exc
+    return data, camat_welcome.check_media(data)
+
+
+@app.get("/api/v1/settings/bots/pak_camat")
+@require_roles("Owner", "Developer")
+def camat_settings_list():
+    from ai_workers.role_creation import PERMISSION_LABELS
+    result = []
+    for feature, spec in camat_welcome.features().items():
+        values, media = get_feature("pak_camat", feature)
+        item = {
+            "id": feature, "name": spec["name"], "hint": spec["hint"], "kind": spec["kind"],
+            "has_media": spec["media"], "media_hint": spec["media_hint"], "preview": spec["preview"],
+            "saved_media": bool(media),
+            "fields": [{"key": k, "label": label, "type": kind, "value": values[k]}
+                       for k, label, kind, _ in spec["fields"]],
+        }
+        if spec["kind"] == "role_batch":
+            item["permissions"] = [{"key": k, "label": v} for k, v in PERMISSION_LABELS.items()]
+        result.append(item)
+    return jsonify({"ok": True, "features": result})
+
+
+def _validated_values(feature, spec, current, incoming):
+    values = dict(current)
+    for key, label, kind, _ in spec["fields"]:
+        if key not in incoming:
+            continue
+        value = incoming[key]
+        if kind == "toggle":
+            if not isinstance(value, bool):
+                raise ValueError(f"{label} harus aktif/nonaktif.")
+        elif kind == "command":
+            value = str(value).strip().lower()
+            if not re.fullmatch(r"[a-z0-9_!.\-]{2,24}", value):
+                raise ValueError(f"{label}: satu kata 2-24 karakter tanpa spasi.")
+        else:
+            limit = 100 if kind == "text" else 1800
+            if not isinstance(value, str) or not value.strip() or len(value) > limit:
+                raise ValueError(f"{label} wajib diisi, maksimal {limit} karakter.")
+        values[key] = value
+    return values
+
+
+def _check_commands(feature, values):
+    used = set(camat_welcome.RESERVED_COMMANDS)
+    for name in camat_welcome.command_names():
+        other, key = name.split(".")
+        if other != feature:
+            used.add(get_feature("pak_camat", other)[0][key])
+    for key, _, kind, _ in camat_welcome.features()[feature]["fields"]:
+        if kind == "command":
+            if values[key] in used:
+                raise ValueError(f"Perintah '{values[key]}' sudah dipakai fitur lain.")
+            used.add(values[key])
+
+
+@app.put("/api/v1/settings/bots/pak_camat/<feature>")
+@require_roles("Owner", "Developer")
+def camat_settings_save(feature):
+    spec = camat_welcome.features().get(feature)
+    if not spec:
+        return _json_error("Fitur tidak dikenal.", 404)
+    body = request.get_json(silent=True) or {}
+    current, media = get_feature("pak_camat", feature)
+    try:
+        values = _validated_values(feature, spec, current, body.get("values", {}))
+        _check_commands(feature, values)
+        if spec["media"] and "media" in body:
+            media = _decode_media(body["media"])[0] if body["media"] else None
+    except ValueError as exc:
+        return _json_error(str(exc), 400)
+    with _db() as con:
+        con.execute("""
+            INSERT INTO cc_feature_settings(bot_id,feature,data,media) VALUES('pak_camat',?,?,?)
+            ON CONFLICT(bot_id,feature) DO UPDATE SET data=excluded.data, media=excluded.media,
+                updated_at=CURRENT_TIMESTAMP
+        """, (feature, json.dumps(values, ensure_ascii=False), media))
+    return jsonify({"ok": True})
+
+
+@app.post("/api/v1/settings/bots/pak_camat/<feature>/preview")
+@require_roles("Owner", "Developer")
+def camat_settings_preview(feature):
+    spec = camat_welcome.features().get(feature)
+    if not spec or not spec["preview"]:
+        return _json_error("Fitur ini tidak punya preview.", 404)
+    body = request.get_json(silent=True) or {}
+    values, media = get_feature("pak_camat", feature)
+    try:
+        values = _validated_values(feature, spec, values, body.get("values", {}))
+        if "media" in body:
+            media = _decode_media(body["media"])[0] if body["media"] else None
+        text, image, extension = camat_welcome.preview(feature, values, media)
+    except ValueError as exc:
+        return _json_error(str(exc), 400)
+    except Exception as exc:
+        app.logger.exception("Preview %s gagal", feature)
+        return _json_error(f"Preview gagal dibuat: {type(exc).__name__}", 500)
+    return jsonify({"ok": True, "text": text, "mime": "image/" + extension if image else "",
+                    "image": base64.b64encode(image).decode() if image else ""})
+
+
+@app.get("/api/v1/settings/bots/pak_camat/role-jobs")
+@require_roles("Owner")
+def camat_role_jobs():
+    with _db() as con:
+        rows = con.execute("SELECT id,created_at,status,result FROM cc_role_jobs ORDER BY id DESC LIMIT 5").fetchall()
+    return jsonify({"ok": True, "jobs": [dict(row) for row in rows]})
+
+
+@app.post("/api/v1/settings/bots/pak_camat/role-jobs")
+@require_roles("Owner")
+def camat_role_job_create():
+    from ai_workers.role_creation import PERMISSION_LABELS
+    body = request.get_json(silent=True) or {}
+    names = list(dict.fromkeys(str(n).strip() for n in body.get("names", []) if str(n).strip()))
+    permissions = body.get("permissions", [])
+    if not 1 <= len(names) <= 20 or any(len(n) > 100 for n in names):
+        return _json_error("Isi 1 sampai 20 nama role, masing-masing maksimal 100 karakter.", 400)
+    # Administrator sengaja tidak bisa diberikan dari aplikasi.
+    if not isinstance(permissions, list) or any(p not in PERMISSION_LABELS for p in permissions):
+        return _json_error("Permission tidak dikenal.", 400)
+    with _db() as con:
+        con.execute("INSERT INTO cc_role_jobs(names,permissions) VALUES(?,?)",
+                    (json.dumps(names, ensure_ascii=False), json.dumps(permissions)))
+    return jsonify({"ok": True})
+
+
+def claim_role_job():
+    """Dipakai Pak Camat. Antrean lebih dari 10 menit dibatalkan agar tidak dibuat mendadak."""
+    with _db(timeout=2) as con:
+        con.execute("""UPDATE cc_role_jobs SET status='BATAL', result='Pak Camat tidak aktif saat diminta.'
+                       WHERE status='MENUNGGU' AND created_at < datetime('now','-10 minutes')""")
+        row = con.execute("SELECT * FROM cc_role_jobs WHERE status='MENUNGGU' ORDER BY id LIMIT 1").fetchone()
+        if not row or con.execute("UPDATE cc_role_jobs SET status='DIPROSES' WHERE id=? AND status='MENUNGGU'",
+                                  (row["id"],)).rowcount != 1:
+            return None
+    return {"id": row["id"], "names": json.loads(row["names"]), "permissions": json.loads(row["permissions"])}
+
+
+def finish_role_job(job_id, result):
+    with _db() as con:
+        con.execute("UPDATE cc_role_jobs SET status='SELESAI', result=? WHERE id=?", (result[:1500], job_id))
 
 
 @app.post("/api/v1/diagnostics")

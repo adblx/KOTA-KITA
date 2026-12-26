@@ -3,6 +3,7 @@ BOT_METADATA = {"id": "pak_camat", "name": "Pak Camat", "icon": None}
 
 
 import asyncio
+import io
 import logging
 import os
 from pathlib import Path
@@ -18,6 +19,15 @@ from ai_workers.camat_temp_voice import (
     handle_temp_voice_command,
 )
 from ai_workers.camat_message import handle_message_command
+from ai_workers.camat_afk import handle_afk_message
+from ai_workers.camat_ghost_ping import on_ghost_ping_message_delete
+from ai_workers.camat_random_chat import handle_mentioned_chat
+from ai_workers.camat_auto_react import handle_auto_react
+from ai_workers.camat_suggestion import (
+    SuggestionPanelView,
+    ensure_suggestion_panel,
+    handle_owner_suggestion,
+)
 import discord
 from discord.ext import commands
 
@@ -39,6 +49,7 @@ from ai_workers.camat_config import (
     WELCOME_CHANNEL_ID, CREATOR_ROLE_NAME,
 )
 from ai_workers.camat_member import (
+    on_member_remove,
     StreamerButton, StreamerQuestion, build_member_dm, send_member_dm,
     send_welcome_announcement, handle_resend_commands, on_member_join,
 )
@@ -46,6 +57,8 @@ from ai_workers.camat_ktp import (
     init_ktp_database, get_ktp_profile, KTPGenderView,
 )
 from ai_workers.camat_simulation import SimulasiMemberView
+from ai_workers.camat_welcome import compose, fill, resolve_command, setting, setting_with_media
+from ai_workers.camat_role_jobs import start_role_jobs
 from ai_workers.camat_voice import (
     announce_level_up as _announce_level_up,
     start_voice_points_loop, stop_voice_points_loop, on_voice_state_update,
@@ -72,6 +85,7 @@ class CamatBot(commands.Bot):
 
     async def setup_hook(self):
         self.add_dynamic_items(StreamerButton)
+        self.add_view(SuggestionPanelView())
 
         init_exp_database()
         init_ktp_database()
@@ -122,10 +136,14 @@ bot.add_listener(
 )
 bot.add_listener(on_temp_voice_channel_delete, "on_guild_channel_delete")
 bot.add_listener(on_member_join)
+bot.add_listener(on_member_remove)
+bot.add_listener(on_ghost_ping_message_delete, "on_message_delete")
 
 
 @bot.event
 async def on_ready():
+    start_role_jobs(bot, WELCOME_CHANNEL_ID)
+    await ensure_suggestion_panel(bot)
     await cleanup_temp_voice_rooms(bot)
     
 
@@ -297,12 +315,26 @@ async def on_message(message):
         return
 
     parts = content.split()
-    command = parts[0].lower()
+    command = await resolve_command(parts[0].lower())
+    if command is None:  # nama lama yang sudah diganti di Pengaturan
+        command = ""
+    if await handle_afk_message(message, command, content):
+        return
     if await handle_temp_voice_command(message, command, parts):
         return
     if await handle_message_command(message, command, content):
         return
     if await handle_find_voice_command(message, command, parts):
+        return
+
+    await handle_auto_react(message)
+
+    # Owner dapat mengirim saran langsung dengan: saran isi pesan.
+    if command == "saran" and message.author.id == OWNER_ID:
+        await handle_owner_suggestion(bot, message, content)
+        return
+
+    if await handle_mentioned_chat(message):
         return
 
     # Owner command untuk membuat role melalui approval.
@@ -350,6 +382,11 @@ async def on_message(message):
 
     # Rank.
 
+    if command == "rank" and not (await setting("rank"))["enabled"]:
+        return
+    if command in ("leaderboard", "top") and not (await setting("leaderboard"))["enabled"]:
+        return
+
     if command == "rank":
 
         await handle_rank(message)
@@ -381,11 +418,16 @@ async def on_message(message):
         return
     
 
+    if command in ("buatktp", "ktpku"):
+        ktp, ktp_background = await setting_with_media("ktp")
+        if not ktp["enabled"]:
+            return
+
     # PENDAFTARAN KTP WARGA
     if command == "buatktp":
         if message.channel.id != KTP_CHANNEL_ID:
             await message.reply(
-                "⛔ Perintah `buatktp` hanya bisa digunakan di channel KTP."
+                f"⛔ Perintah `{ktp['cmd_register']}` hanya bisa digunakan di channel KTP."
             )
             return
 
@@ -401,7 +443,7 @@ async def on_message(message):
     if command == "ktpku":
         if message.channel.id != KTP_CHANNEL_ID:
             await message.reply(
-                "⛔ Perintah `ktpku` hanya bisa digunakan di channel KTP."
+                f"⛔ Perintah `{ktp['cmd_show']}` hanya bisa digunakan di channel KTP."
             )
             return
 
@@ -459,7 +501,10 @@ async def on_message(message):
                     rank_name=rank_name,
                     profile=profile,
                     gender_verified=gender_verified,
+                    overlay=bool(ktp_background),
                 )
+                if ktp_background:
+                    ktp_image = io.BytesIO((await asyncio.to_thread(compose, ktp_background, ktp_image))[0])
 
                 await message.channel.send(
                     content=f"🪪 **KTP Warga Kota Kita — {member.mention}**",
