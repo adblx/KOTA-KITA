@@ -135,6 +135,8 @@ def set_bot_runtime_status(label, status, detail="", discord_user_id=None):
             "error" if status == "offline" else "warning"
         )
         reason = str(detail).strip() or "Tidak ada keterangan tambahan dari supervisor."
+        if status == "offline" and reason.startswith(("Gagal login Discord", "Token Discord duplikat")):
+            level = "critical"
         _record_diagnostic(
             level,
             "bot_runtime",
@@ -256,6 +258,18 @@ def _init_db():
         """)
         con.execute("CREATE INDEX IF NOT EXISTS idx_cc_diagnostic_created ON cc_diagnostic_logs(id DESC)")
         con.execute("""
+            CREATE TABLE IF NOT EXISTS cc_notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                level TEXT NOT NULL,
+                source TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                code TEXT NOT NULL,
+                message TEXT NOT NULL,
+                endpoint TEXT NOT NULL DEFAULT ''
+            )
+        """)
+        con.execute("""
             CREATE TABLE IF NOT EXISTS cc_bot_settings (
                 bot_id TEXT PRIMARY KEY,
                 enabled INTEGER NOT NULL DEFAULT 1,
@@ -285,6 +299,51 @@ _setup_attempts = {}
 _SETUP_SESSION_TTL = 2 * 60 * 60
 
 
+_NOTIFICATION_TTL = "-7 days"
+_BOT_NOTIFICATION_CODES = {"BOT_ONLINE", "BOT_OFFLINE", "BOT_RECONNECTING"}
+
+
+def _purge_notifications(con):
+    con.execute("DELETE FROM cc_notifications WHERE created_at < datetime('now', ?)", (_NOTIFICATION_TTL,))
+
+
+def _add_notification(con, level, source, operation, code, message, endpoint):
+    """Simpan kejadian penting. Terpisah dari log agar Hapus Semua tidak menghapus log."""
+    _purge_notifications(con)
+    if source.lower() in {"auth", "login"} or any(w in operation.lower() for w in ("auth", "login")):
+        return
+    if source == "bot_runtime":
+        if code not in _BOT_NOTIFICATION_CODES:
+            return
+    else:
+        if level.lower() not in {"error", "critical", "fatal"}:
+            return
+        # Galat yang sama dan berulang (mis. polling gagal) cukup sekali per 10 menit.
+        if con.execute(
+            "SELECT 1 FROM cc_notifications WHERE code=? AND message=? AND created_at > datetime('now','-10 minutes')",
+            (code, message),
+        ).fetchone():
+            return
+    con.execute(
+        "INSERT INTO cc_notifications(level,source,operation,code,message,endpoint) VALUES(?,?,?,?,?,?)",
+        (level, source, operation, code, message, endpoint),
+    )
+
+
+def _event_category(row):
+    if row["level"].lower() in {"critical", "fatal"}:
+        return "fatal"
+    if row["source"] in {"bot_runtime", "bot"}:
+        return "bot"
+    if row["source"] in {"backend", "api"} or row["endpoint"]:
+        return "api"
+    return "sistem"
+
+
+def _event_dict(row):
+    return {**dict(row), "category": _event_category(row)}
+
+
 def _record_diagnostic(level, source, operation, code, message, endpoint="", scope="system"):
     safe_message = str(message)[:500]
     safe_endpoint = str(endpoint).split("?", 1)[0][:200]
@@ -299,6 +358,8 @@ def _record_diagnostic(level, source, operation, code, message, endpoint="", sco
                 DELETE FROM cc_diagnostic_logs
                 WHERE id NOT IN (SELECT id FROM cc_diagnostic_logs ORDER BY id DESC LIMIT 1000)
             """)
+            _add_notification(con, str(level)[:12], str(source)[:24], str(operation)[:64],
+                              str(code)[:64], safe_message, safe_endpoint)
     except Exception:
         app.logger.exception("Failed to persist Control Center diagnostic event")
 
@@ -645,7 +706,7 @@ def diagnostics_list():
                   AND lower(operation) NOT LIKE '%auth%'
                 ORDER BY id DESC LIMIT ?
             """, (limit,)).fetchall()
-    return jsonify({"ok": True, "logs": [dict(row) for row in rows]})
+    return jsonify({"ok": True, "logs": [_event_dict(row) for row in rows]})
 
 
 @app.get("/api/v1/notifications")
@@ -653,16 +714,20 @@ def diagnostics_list():
 def notifications_list():
     limit = min(100, max(1, request.args.get("limit", default=50, type=int)))
     with _db() as con:
+        _purge_notifications(con)
         rows = con.execute("""
             SELECT id,created_at,level,source,operation,code,message,endpoint
-            FROM cc_diagnostic_logs
-            WHERE lower(source) NOT IN ('auth', 'login')
-              AND lower(operation) NOT LIKE '%login%'
-              AND lower(operation) NOT LIKE '%auth%'
-            ORDER BY id DESC LIMIT ?
+            FROM cc_notifications ORDER BY id DESC LIMIT ?
         """, (limit,)).fetchall()
-    return jsonify({"ok": True, "notifications": [dict(row) for row in rows]})
+    return jsonify({"ok": True, "notifications": [_event_dict(row) for row in rows]})
 
+
+@app.delete("/api/v1/notifications")
+@require_roles("Owner", "Pengurus", "Developer")
+def notifications_clear():
+    with _db() as con:
+        deleted = con.execute("DELETE FROM cc_notifications").rowcount
+    return jsonify({"ok": True, "deleted": deleted})
 
 
 @app.post("/api/v1/diagnostics")

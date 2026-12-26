@@ -220,6 +220,8 @@ async def supervise_bot(label: str) -> None:
 
         client.add_listener(mark_bot_ready, "on_ready")
         client.add_listener(mark_bot_disconnected, "on_disconnect")
+        # RESUME tidak memicu on_ready; tanpa ini status tetap "reconnecting".
+        client.add_listener(mark_bot_ready, "on_resumed")
         started_at = loop.time()
         heartbeat_task = asyncio.create_task(
             run_heartbeat(label, client),
