@@ -39,6 +39,10 @@ def features() -> dict:
             "Rank & Leaderboard", "Mengatur perintah rank, leaderboard, dan top.",
             ("title", "Judul leaderboard", "text", "🏆 **LEADERBOARD LEVEL WARGA**"),
         ),
+        "role_creation": feature(
+            "Buat Role (brole)", "Variabel: {role} = nama role. Persetujuan Owner tetap wajib.",
+            ("message", "Pesan sebelum formulir", "multiline", "Sebutkan tujuan role melalui formulir berikut:"),
+        ),
         "suggestion": feature(
             "Kritik & Saran", "Judul yang tampil di atas setiap saran.",
             ("title", "Judul saran", "text", "💡 SARAN WARGA KOTA KITA"),

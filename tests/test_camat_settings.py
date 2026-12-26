@@ -54,4 +54,4 @@ class CamatSettingsTests(unittest.TestCase):
 
     def test_listed_features_and_bot_modules_import(self):
         features = self.client.get("/api/v1/settings/bots/pak_camat", headers=self.headers).get_json()["features"]
-        self.assertTrue({"afk", "ghost_ping", "ktp", "rank", "suggestion"} <= {f["id"] for f in features})
+        self.assertTrue({"afk", "ghost_ping", "ktp", "rank", "suggestion", "role_creation"} <= {f["id"] for f in features})
