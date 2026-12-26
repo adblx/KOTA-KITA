@@ -1034,6 +1034,8 @@ async def handle_rank(message):
 
 
 async def handle_leaderboard(message):
+    from ai_workers.camat_welcome import setting
+    title = (await setting("rank"))["title"]
     with get_exp_connection() as conn:
         rows = conn.execute("""
             SELECT user_id, chat_points, voice_points,
@@ -1044,7 +1046,7 @@ async def handle_leaderboard(message):
     if not rows:
         await message.reply("Belum ada data poin warga.")
         return
-    lines = ["🏆 **LEADERBOARD LEVEL WARGA**", ""]
+    lines = [title, ""]
     medals = ["🥇", "🥈", "🥉"]
     for index, row in enumerate(rows):
         member = message.guild.get_member(row["user_id"])

@@ -1,6 +1,7 @@
 """Skema pengaturan Pak Camat dan perakitan gambar sambutan."""
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 
@@ -12,7 +13,36 @@ _FONT = os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets", "Deja
 
 def features() -> dict:
     """Fitur yang bisa diatur. Nilai default sama dengan perilaku lama."""
+    def feature(name, hint, *fields):
+        return {"name": name, "media": False, "hint": hint,
+                "fields": [("enabled", "Aktif", "toggle", True), *fields]}
+
     return {
+        "afk": feature(
+            "Pesan AFK", "Variabel: {nama} dan {alasan}.",
+            ("set_message", "Saat member AFK", "multiline", "💤 {nama} sekarang AFK. Alasan: **{alasan}**"),
+            ("back_message", "Saat kembali", "multiline", "👋 Selamat datang kembali, {nama}! Status AFK kamu sudah dihapus."),
+            ("notice_message", "Saat member AFK di-mention", "multiline", "💤 **{nama}** sedang AFK: {alasan}"),
+        ),
+        "ghost_ping": feature(
+            "Deteksi Ghost Ping", "Variabel: {pengirim}, {target}, {channel}.",
+            ("message", "Pesan peringatan", "multiline",
+             "👻 **Ghost ping terdeteksi**\n**Pengirim:** {pengirim}\n**Target:** {target}\n**Channel:** {channel}"),
+        ),
+        "ktp": feature(
+            "KTP Warga", "Variabel: {nama} = member.",
+            ("message", "Pesan pendaftaran (buatktp)", "multiline",
+             "🪪 **PENDAFTARAN KTP WARGA KOTA KITA**\nPilih gender untuk melanjutkan pendaftaran."),
+            ("caption", "Teks kartu (ktpku)", "text", "🪪 **KTP Warga Kota Kita — {nama}**"),
+        ),
+        "rank": feature(
+            "Rank & Leaderboard", "Mengatur perintah rank, leaderboard, dan top.",
+            ("title", "Judul leaderboard", "text", "🏆 **LEADERBOARD LEVEL WARGA**"),
+        ),
+        "suggestion": feature(
+            "Kritik & Saran", "Judul yang tampil di atas setiap saran.",
+            ("title", "Judul saran", "text", "💡 SARAN WARGA KOTA KITA"),
+        ),
         "welcome": {
             "name": "Welcome Member", "media": True,
             "hint": "Variabel: {nama} = member baru, {server} = nama server.",
@@ -54,6 +84,12 @@ def features() -> dict:
             ],
         },
     }
+
+
+async def setting(feature: str) -> dict:
+    from control_center_api import get_feature
+    values, _ = await asyncio.to_thread(get_feature, "pak_camat", feature)
+    return values
 
 
 def fill(template: str, **values: str) -> str:
