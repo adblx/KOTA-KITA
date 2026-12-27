@@ -79,7 +79,17 @@ class CamatSettingsTests(unittest.TestCase):
             async def send(self, **kwargs):
                 sent.append(kwargs)
 
+        class Role:
+            def __init__(self, role_id, name):
+                self.id, self.name = role_id, name
+
+            def is_default(self):
+                return self.name == "@everyone"
+
         class Guild:
+            roles = [Role(1, "@everyone"), Role(2, "👨🏻‍💼 Walikota"), Role(3, "👨🏻‍💼 Wakil Walikota"),
+                     Role(4, "Sub")]
+
             def get_channel(self, channel_id):
                 return Channel() if channel_id == 55 else None
 
@@ -89,6 +99,10 @@ class CamatSettingsTests(unittest.TestCase):
         info = self.client.get(url, headers=self.headers).get_json()
         self.assertEqual(info["jobs"][0]["status"], "SELESAI")
         self.assertIsNone(api.claim_embed_job())
+
+        self.assertEqual(
+            jobs._tag_roles("@👨🏻‍💼 Walikota, @👨🏻‍💼Wakil Walikota, @Subscribe @everyone", Guild.roles),
+            "<@&2>, <@&3>, @Subscribe @everyone")
 
         frames = [Image.new("RGB", (400, 200), c) for c in ("black", "white")]
         gif = io.BytesIO()

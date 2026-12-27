@@ -2,6 +2,7 @@
 import asyncio
 import io
 import logging
+import re
 
 import discord
 
@@ -17,6 +18,20 @@ def _sendable_channels(guild):
             channels.append({"id": str(channel.id), "name": channel.name,
                              "category": channel.category.name if channel.category else ""})
     return channels
+
+
+def _tag_roles(text: str, roles) -> str:
+    """Ubah "@Nama Role" yang diketik di aplikasi menjadi tag role Discord.
+
+    Spasi boleh berbeda, misalnya "@👨🏻‍💼Wakil" untuk role "👨🏻‍💼 Wakil".
+    """
+    gap = r"[\s\ufe0f]*"
+    named = [(re.sub(gap, "", role.name), role) for role in roles if not role.is_default()]
+    for name, role in sorted(named, key=lambda item: len(item[0]), reverse=True):
+        if name:
+            pattern = "@" + gap + gap.join(map(re.escape, name)) + r"(?!\w)"
+            text = re.sub(pattern, f"<@&{role.id}>", text, flags=re.IGNORECASE)
+    return text
 
 
 def _extension(media: bytes) -> str:
@@ -56,6 +71,7 @@ async def _embed_job(guild, job):
     if channel is None:
         await asyncio.to_thread(finish_embed_job, job["id"], "Channel tidak ditemukan.", False)
         return
+    description = _tag_roles(data["description"], guild.roles)
     extra = {}
     filename = None
     if job["media"]:
@@ -63,7 +79,7 @@ async def _embed_job(guild, job):
         filename = f"gambar.{extension}"
         extra["file"] = discord.File(io.BytesIO(job["media"]), filename=filename)
     if data.get("embed", True):
-        embed = discord.Embed(title=data["title"] or None, description=data["description"] or None,
+        embed = discord.Embed(title=data["title"] or None, description=description or None,
                               color=int(data["color"][1:], 16))
         if data["footer"]:
             embed.set_footer(text=data["footer"])
@@ -71,8 +87,9 @@ async def _embed_job(guild, job):
             embed.set_image(url=f"attachment://{filename}")
         extra["embed"] = embed
     else:
-        extra["content"] = data["description"] or None
-        extra["allowed_mentions"] = discord.AllowedMentions.none()
+        extra["content"] = description or None
+    # Tag role tampil, tetapi tidak membunyikan notifikasi ke anggotanya.
+    extra["allowed_mentions"] = discord.AllowedMentions.none()
     try:
         await channel.send(**extra)
     except discord.HTTPException as exc:
