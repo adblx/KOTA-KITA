@@ -103,6 +103,7 @@ class CamatSettingsTests(unittest.TestCase):
         self.assertEqual(
             jobs._tag_roles("@👨🏻‍💼 Walikota, @👨🏻‍💼Wakil Walikota, @Subscribe @everyone", Guild.roles),
             "<@&2>, <@&3>, @Subscribe @everyone")
+        self.assertEqual(jobs._tag_report("<@&2> - a\n@Humas - b"), "\nRole di-tag: 1. Tidak dikenali: Humas")
 
         frames = [Image.new("RGB", (400, 200), c) for c in ("black", "white")]
         gif = io.BytesIO()

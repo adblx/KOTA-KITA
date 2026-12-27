@@ -34,6 +34,17 @@ def _tag_roles(text: str, roles) -> str:
     return text
 
 
+def _tag_report(description: str) -> str:
+    """Ringkasan untuk riwayat di aplikasi: tag yang berhasil dan yang tidak dikenali."""
+    if "@" not in description:
+        return ""
+    report = f"\nRole di-tag: {len(re.findall(r'<@&[0-9]+>', description))}."
+    unknown = [name.strip() for name in re.findall(r"(?<!<)@([^\n,@<\-]{1,30})", description)]
+    if unknown:
+        report += " Tidak dikenali: " + ", ".join(unknown[:6])
+    return report
+
+
 def _extension(media: bytes) -> str:
     # Tanda tangan file; hasil tulisan neon boleh lebih besar dari batas unggah.
     if media.startswith(b"\x89PNG"):
@@ -96,7 +107,7 @@ async def _embed_job(guild, job):
         await asyncio.to_thread(finish_embed_job, job["id"],
                                 f"Gagal kirim ke #{channel.name} ({type(exc).__name__}, cek izin bot).", False)
         return
-    await asyncio.to_thread(finish_embed_job, job["id"], f"Terkirim ke #{channel.name}.")
+    await asyncio.to_thread(finish_embed_job, job["id"], f"Terkirim ke #{channel.name}." + _tag_report(description))
 
 
 async def _run(bot, guild_channel_id):
