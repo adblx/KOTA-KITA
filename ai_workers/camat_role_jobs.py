@@ -1,5 +1,6 @@
 """Menjalankan permintaan dari aplikasi: buat role dan kirim pesan embed."""
 import asyncio
+import base64
 import io
 import logging
 import re
@@ -84,7 +85,11 @@ async def _old_image(message) -> bytes | None:
     for attachment in message.attachments:
         if (attachment.content_type or "").startswith("image/"):
             return await attachment.read()
-    url = message.embeds[0].image.url if message.embeds else None
+    return await _discord_file(message.embeds[0].image.url if message.embeds else None)
+
+
+async def _discord_file(url) -> bytes | None:
+    """Unduh hanya berkas yang disimpan Discord; alamat lain dibiarkan sebagai tautan."""
     if url and re.match(r"https://(cdn\.discordapp\.com|media\.discordapp\.net)/", url):
         return await _download(url)
     return None
@@ -118,10 +123,13 @@ async def _load_job(guild, job):
     text = (embed.description if embed else message.content) or ""
     for role in guild.roles:  # tampilkan kembali sebagai "@Nama Role" di aplikasi
         text = text.replace(f"<@&{role.id}>", "@" + role.name)
+    icon_url = embed.footer.icon_url if embed else None
+    image = icon = None
     try:
         image = await _old_image(message)
+        icon = await _discord_file(icon_url)
     except (aiohttp.ClientError, asyncio.TimeoutError, discord.HTTPException):
-        image = None
+        logging.warning("Gambar pesan lama tidak bisa diunduh")
     loaded = {
         "embed": embed is not None,
         "title": (embed.title if embed else "") or "",
@@ -129,6 +137,8 @@ async def _load_job(guild, job):
         "color": f"#{embed.color.value:06X}" if embed and embed.color else "#5865F2",
         "footer": (embed.footer.text if embed else "") or "",
         "has_image": image is not None or bool(embed and embed.image.url),
+        "has_footer_icon": bool(icon_url),
+        "footer_icon": base64.b64encode(icon).decode() if icon else "",
     }
     await asyncio.to_thread(finish_load_job, job["id"], loaded, image)
 
@@ -149,16 +159,26 @@ async def _edit_job(guild, job):
             media = await _old_image(message)
         filename = f"gambar.{_extension(media)}" if media else None
         changes = {"allowed_mentions": discord.AllowedMentions.none()}
-        # Gambar lama yang tidak bisa diunduh ulang dibiarkan apa adanya.
-        if media or not data["keep_image"]:
-            changes["attachments"] = [discord.File(io.BytesIO(media), filename=filename)] if media else []
+        files = [discord.File(io.BytesIO(media), filename=filename)] if media else []
+        icon_url = None
+        if data["embed"] and data["footer"]:
+            icon = base64.b64decode(data.get("footer_icon") or "")
+            if not icon and data.get("keep_footer_icon") and old:
+                icon_url = old.footer.icon_url
+                icon = await _discord_file(icon_url)
+            if icon:
+                files.append(discord.File(io.BytesIO(icon), filename="ikon.png"))
+                icon_url = "attachment://ikon.png"
+        # Lampiran lama yang bukan gambar dibiarkan selama tidak ada berkas baru.
+        if files or not data["keep_image"] or not message.attachments:
+            changes["attachments"] = files
         if data["embed"]:
             embed = old.copy() if old else discord.Embed()
             embed.title = data["title"] or None
             embed.description = description or None
             embed.color = int(data["color"][1:], 16)
             if data["footer"]:
-                embed.set_footer(text=data["footer"], icon_url=embed.footer.icon_url)
+                embed.set_footer(text=data["footer"], icon_url=icon_url)
             else:
                 embed.remove_footer()
             if filename:
@@ -204,10 +224,15 @@ async def _embed_job(guild, job):
     if data.get("embed", True):
         embed = discord.Embed(title=data["title"] or None, description=description or None,
                               color=int(data["color"][1:], 16))
+        icon = base64.b64decode(data.get("footer_icon") or "")
         if data["footer"]:
-            embed.set_footer(text=data["footer"])
+            embed.set_footer(text=data["footer"], icon_url="attachment://ikon.png" if icon else None)
         if filename:
             embed.set_image(url=f"attachment://{filename}")
+        if icon:
+            extra["files"] = [discord.File(io.BytesIO(icon), filename="ikon.png")]
+            if "file" in extra:
+                extra["files"].insert(0, extra.pop("file"))
         extra["embed"] = embed
     else:
         extra["content"] = description or None

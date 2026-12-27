@@ -266,6 +266,14 @@ def neon_layer(size: tuple[int, int], text: str) -> Image.Image:
     return layer
 
 
+def square_icon(media: bytes) -> bytes:
+    with Image.open(io.BytesIO(media)) as source:
+        icon = ImageOps.fit(source.convert("RGBA"), (128, 128))
+    output = io.BytesIO()
+    icon.save(output, "PNG")
+    return output.getvalue()
+
+
 def render_neon(media: bytes, text: str) -> tuple[bytes, str]:
     """Gambar/GIF dengan tulisan neon di tengah, rasio asli dipertahankan."""
     with Image.open(io.BytesIO(media)) as source:

@@ -165,7 +165,16 @@ class CamatSettingsTests(unittest.TestCase):
         self.assertEqual(edits[0]["embeds"][0].title, "Baru")
         self.assertEqual(edits[0]["embeds"][0].description, "Hai <@&2>")
         self.assertIsNone(edits[0]["embeds"][0].footer.text)
-        self.assertNotIn("attachments", edits[0])
+        self.assertEqual(edits[0]["attachments"], [])
+        out = io.BytesIO()
+        Image.new("RGB", (300, 100), "red").save(out, "PNG")
+        icon = base64.b64encode(out.getvalue()).decode()
+        self.assertEqual(post("", {**body, "footer_icon": icon}).status_code, 400)
+        self.assertEqual(post("", {**body, "footer": "kaki", "footer_icon": icon}).status_code, 200)
+        asyncio.run(jobs._embed_job(Guild(), api.claim_embed_job()))
+        self.assertEqual(edits[-1]["embeds"][0].footer.icon_url, "attachment://ikon.png")
+        self.assertEqual([f.filename for f in edits[-1]["attachments"]], ["ikon.png"])
+        del edits[1:]
         notes = self.client.get("/api/v1/notifications", headers=self.headers).get_json()["notifications"]
         self.assertEqual((notes[0]["code"], notes[0]["level"]), ("PESAN_DIEDIT", "info"))
         Guild.me.id = 2

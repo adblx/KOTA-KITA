@@ -947,6 +947,14 @@ def camat_embed_info():
     return jsonify({"ok": True, "channels": [dict(r) for r in channels], "jobs": [dict(r) for r in jobs]})
 
 
+def _footer_icon(body):
+    """Ikon footer dikecilkan menjadi PNG persegi 128 px, dalam Base64."""
+    if not body.get("footer_icon"):
+        return ""
+    media = _decode_media(body["footer_icon"])[0]
+    return base64.b64encode(camat_welcome.square_icon(media)).decode()
+
+
 def _message_media(body):
     """Gambar/GIF yang akan dikirim, sudah diberi tulisan neon bila diminta."""
     if not body.get("media"):
@@ -1004,10 +1012,14 @@ def camat_embed_send():
     data["color"] = data["color"] or "#5865F2"
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", data["color"]):
         return _json_error("Warna harus berformat #RRGGBB.", 400)
+    data["keep_footer_icon"] = bool(link) and body.get("keep_footer_icon") is True
     try:
         media = _message_media(body)
+        data["footer_icon"] = _footer_icon(body) if data["embed"] else ""
     except ValueError as exc:
         return _json_error(str(exc), 400)
+    if data["embed"] and (data["footer_icon"] or data["keep_footer_icon"]) and not data["footer"]:
+        return _json_error("Isi teks footer. Discord tidak menampilkan ikon footer tanpa teks.", 400)
     with _db() as con:
         if not link and not con.execute("SELECT 1 FROM cc_channels WHERE id=?", (data["channel_id"],)).fetchone():
             return _json_error("Pilih channel tujuan.", 400)
