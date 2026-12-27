@@ -216,7 +216,7 @@ NEON = (0xC9, 0x93, 0xBE)
 def neon_font(size: int):
     try:
         face = ImageFont.truetype(os.path.join(_ROOT, "assets", "BigShouldersDisplay.ttf"), size)
-        face.set_variation_by_axes([800])
+        face.set_variation_by_axes([900])
         return face
     except OSError:
         return font(size)
@@ -252,14 +252,14 @@ def neon_layer(size: tuple[int, int], text: str) -> Image.Image:
 
     unit = max(1.0, points / 48)
     letters = mask(0)
-    tube = mask(max(1, round(unit * 0.7)))
-    inner = letters.filter(ImageFilter.MinFilter(max(1, round(unit)) * 2 + 1))
+    tube = mask(max(1, round(unit * 0.8)))
+    inner = letters  # inti selebar huruf supaya tetap terlihat tebal
     paint((14, 2, 20), mask(round(unit * 3)), unit * 8, 0.75)  # bayangan lembut untuk gambar terang
     paint((190, 55, 165), tube, unit * 7, 1.5)    # pendar luar, magenta lebih pekat
     paint(NEON, tube, unit * 2.8, 1.5)            # pendar utama
     paint(NEON, tube, unit * 0.9, 1.4)
     paint(NEON, tube, 0.5, 1.0)                   # badan huruf berwarna #c993be
-    paint((255, 232, 249), inner, unit * 0.6, 1.0)  # inti tabung neon
+    paint((238, 204, 231), inner, unit * 0.15, 1.0)  # inti tabung neon
     return layer
 
 
