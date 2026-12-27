@@ -947,23 +947,57 @@ def camat_embed_info():
     return jsonify({"ok": True, "channels": [dict(r) for r in channels], "jobs": [dict(r) for r in jobs]})
 
 
+def _message_media(body):
+    """Gambar/GIF yang akan dikirim, sudah diberi tulisan neon bila diminta."""
+    if not body.get("media"):
+        return None
+    media = _decode_media(body["media"])[0]
+    overlay = str(body.get("overlay_text") or "").strip()
+    if len(overlay) > 80:
+        raise ValueError("Tulisan pada gambar maksimal 80 karakter.")
+    if overlay:
+        try:
+            media = camat_welcome.render_neon(media, overlay)[0]
+        except Exception as exc:
+            app.logger.exception("Tulisan neon gagal dibuat")
+            raise ValueError("Tulisan pada gambar gagal dibuat. Coba gambar lain.") from exc
+        if len(media) > 8 * 1024 * 1024:
+            raise ValueError("Hasil GIF terlalu besar. Pakai GIF yang lebih pendek atau kecil.")
+    return media
+
+
+@app.post("/api/v1/settings/bots/pak_camat/embed/preview")
+@require_roles("Owner")
+def camat_embed_preview():
+    try:
+        media = _message_media(request.get_json(silent=True) or {})
+        mime = camat_welcome.check_media(media) if media and len(media) <= 4 * 1024 * 1024 else ""
+    except ValueError as exc:
+        return _json_error(str(exc), 400)
+    return jsonify({"ok": True, "mime": mime, "image": base64.b64encode(media).decode() if media else ""})
+
+
 @app.post("/api/v1/settings/bots/pak_camat/embed")
 @require_roles("Owner")
 def camat_embed_send():
     body = request.get_json(silent=True) or {}
     data = {key: str(body.get(key) or "").strip()
             for key in ("channel_id", "title", "description", "color", "footer")}
-    limits = (("title", "Judul", 256), ("description", "Isi pesan", 4000), ("footer", "Footer", 200))
+    data["embed"] = body.get("embed", True) is not False
+    if not data["embed"]:  # pesan biasa hanya berisi teks dan gambar
+        data["title"] = data["footer"] = ""
+    limits = (("title", "Judul", 256), ("description", "Isi pesan", 4000 if data["embed"] else 2000),
+              ("footer", "Footer", 200))
     for key, label, limit in limits:
         if len(data[key]) > limit:
             return _json_error(f"{label} maksimal {limit} karakter.", 400)
-    if not data["title"] and not data["description"]:
-        return _json_error("Isi judul atau isi pesan.", 400)
+    if not data["title"] and not data["description"] and not body.get("media"):
+        return _json_error("Isi pesan atau tambahkan gambar.", 400)
     data["color"] = data["color"] or "#5865F2"
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", data["color"]):
         return _json_error("Warna harus berformat #RRGGBB.", 400)
     try:
-        media = _decode_media(body["media"])[0] if body.get("media") else None
+        media = _message_media(body)
     except ValueError as exc:
         return _json_error(str(exc), 400)
     with _db() as con:

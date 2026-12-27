@@ -90,6 +90,21 @@ class CamatSettingsTests(unittest.TestCase):
         self.assertEqual(info["jobs"][0]["status"], "SELESAI")
         self.assertIsNone(api.claim_embed_job())
 
+        frames = [Image.new("RGB", (400, 200), c) for c in ("black", "white")]
+        gif = io.BytesIO()
+        frames[0].save(gif, "GIF", save_all=True, append_images=frames[1:], duration=100, loop=0)
+        media = base64.b64encode(gif.getvalue()).decode()
+        preview = self.client.post(url + "/preview", headers=self.headers,
+                                   json={"media": media, "overlay_text": "KOTA KITA"}).get_json()
+        self.assertEqual(preview["mime"], "image/gif")
+        self.assertEqual(send({"channel_id": "55", "embed": False, "description": "@everyone halo",
+                               "media": media, "overlay_text": "HAI"}), 200)
+        asyncio.run(jobs._embed_job(Guild(), api.claim_embed_job()))
+        self.assertNotIn("embed", sent[1])
+        self.assertEqual(sent[1]["content"], "@everyone halo")
+        self.assertFalse(sent[1]["allowed_mentions"].everyone)
+        self.assertEqual(sent[1]["file"].filename, "gambar.gif")
+
     def test_every_preview_commands_and_role_jobs(self):
         base = "/api/v1/settings/bots/pak_camat"
         out = io.BytesIO()

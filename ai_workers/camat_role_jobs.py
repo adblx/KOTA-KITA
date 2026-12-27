@@ -19,6 +19,17 @@ def _sendable_channels(guild):
     return channels
 
 
+def _extension(media: bytes) -> str:
+    # Tanda tangan file; hasil tulisan neon boleh lebih besar dari batas unggah.
+    if media.startswith(b"\x89PNG"):
+        return "png"
+    if media.startswith(b"GIF8"):
+        return "gif"
+    if media[8:12] == b"WEBP":
+        return "webp"
+    return "jpg"
+
+
 async def _role_job(guild, job):
     from control_center_api import finish_role_job
 
@@ -45,19 +56,25 @@ async def _embed_job(guild, job):
     if channel is None:
         await asyncio.to_thread(finish_embed_job, job["id"], "Channel tidak ditemukan.", False)
         return
-    embed = discord.Embed(title=data["title"] or None, description=data["description"] or None,
-                          color=int(data["color"][1:], 16))
-    if data["footer"]:
-        embed.set_footer(text=data["footer"])
     extra = {}
+    filename = None
     if job["media"]:
-        from ai_workers.camat_welcome import check_media
-        extension = check_media(job["media"]).split("/")[1].replace("mpo", "jpeg")
+        extension = _extension(job["media"])
         filename = f"gambar.{extension}"
         extra["file"] = discord.File(io.BytesIO(job["media"]), filename=filename)
-        embed.set_image(url=f"attachment://{filename}")
+    if data.get("embed", True):
+        embed = discord.Embed(title=data["title"] or None, description=data["description"] or None,
+                              color=int(data["color"][1:], 16))
+        if data["footer"]:
+            embed.set_footer(text=data["footer"])
+        if filename:
+            embed.set_image(url=f"attachment://{filename}")
+        extra["embed"] = embed
+    else:
+        extra["content"] = data["description"] or None
+        extra["allowed_mentions"] = discord.AllowedMentions.none()
     try:
-        await channel.send(embed=embed, **extra)
+        await channel.send(**extra)
     except discord.HTTPException as exc:
         await asyncio.to_thread(finish_embed_job, job["id"],
                                 f"Gagal kirim ke #{channel.name} ({type(exc).__name__}, cek izin bot).", False)

@@ -6,7 +6,7 @@ import io
 import os
 import time
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageSequence
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageSequence
 
 MAX_MEDIA_BYTES = 4 * 1024 * 1024
 TEMPLATE_SIZE = (1024, 500)
@@ -84,7 +84,7 @@ def features() -> dict:
             "Buat Role", "Tulis satu nama role per baris. Izin yang dicentang berlaku untuk semuanya.",
             kind="role_batch", toggle=False),
         "embed": feature(
-            "Kirim Pesan Embed", "Pesan dikirim Pak Camat ke channel yang dipilih.",
+            "Kirim Pesan", "Pesan dikirim Pak Camat ke channel yang dipilih.",
             kind="embed_send", toggle=False),
         "suggestion": feature(
             "Kritik & Saran", "Tanggal dan jam ditambahkan otomatis di belakang footer.",
@@ -208,6 +208,69 @@ def compose(media: bytes, overlay: Image.Image, gif_size=None, max_frames=24) ->
     if output.tell() > 8 * 1024 * 1024 and max_frames > 6:
         return compose(media, overlay, gif_size, max_frames // 2)
     return output.getvalue(), "gif"
+
+
+NEON = (0xC9, 0x93, 0xBE)
+
+
+def neon_font(size: int):
+    try:
+        face = ImageFont.truetype(os.path.join(_ROOT, "assets", "BigShouldersDisplay.ttf"), size)
+        face.set_variation_by_axes([800])
+        return face
+    except OSError:
+        return font(size)
+
+
+def neon_layer(size: tuple[int, int], text: str) -> Image.Image:
+    """Tulisan neon di tengah: pendar #c993be, inti terang, dan bayangan agar terbaca."""
+    width, height = size
+    text = text.strip()
+    probe = ImageDraw.Draw(Image.new("L", (1, 1)))
+    points = max(14, int(min(height * 0.42, width * 0.2)))
+    while True:
+        face = neon_font(points)
+        box = probe.multiline_textbbox((0, 0), text, font=face, anchor="mm", align="center", spacing=points // 8)
+        if points <= 14 or (box[2] - box[0] <= width * 0.84 and box[3] - box[1] <= height * 0.72):
+            break
+        points -= 2
+
+    def mask(stroke):
+        image = Image.new("L", size)
+        ImageDraw.Draw(image).multiline_text(
+            (width / 2, height / 2), text, font=face, fill=255, anchor="mm", align="center",
+            spacing=points // 8, stroke_width=stroke, stroke_fill=255)
+        return image
+
+    layer = Image.new("RGBA", size)
+
+    def paint(color, alpha, radius, strength):
+        soft = alpha.filter(ImageFilter.GaussianBlur(radius)).point(lambda v: min(255, int(v * strength)))
+        tint = Image.new("RGBA", size, color + (0,))
+        tint.putalpha(soft)
+        layer.alpha_composite(tint)
+
+    unit = max(1.0, points / 48)
+    letters = mask(0)
+    tube = mask(max(1, round(unit * 0.7)))
+    inner = letters.filter(ImageFilter.MinFilter(max(1, round(unit)) * 2 + 1))
+    paint((14, 2, 20), mask(round(unit * 3)), unit * 8, 0.75)  # bayangan lembut untuk gambar terang
+    paint((190, 55, 165), tube, unit * 7, 1.5)    # pendar luar, magenta lebih pekat
+    paint(NEON, tube, unit * 2.8, 1.5)            # pendar utama
+    paint(NEON, tube, unit * 0.9, 1.4)
+    paint(NEON, tube, 0.5, 1.0)                   # badan huruf berwarna #c993be
+    paint((255, 232, 249), inner, unit * 0.6, 1.0)  # inti tabung neon
+    return layer
+
+
+def render_neon(media: bytes, text: str) -> tuple[bytes, str]:
+    """Gambar/GIF dengan tulisan neon di tengah, rasio asli dipertahankan."""
+    with Image.open(io.BytesIO(media)) as source:
+        width, height = source.size
+        animated = getattr(source, "is_animated", False)
+    scale = min(1.0, (800 if animated else 1600) / max(width, height))
+    size = (max(1, int(width * scale)), max(1, int(height * scale)))
+    return compose(media, neon_layer(size, text))
 
 
 def render(media: bytes, avatar: bytes | None, name: str, headline: str = "WELCOME") -> tuple[bytes, str]:
