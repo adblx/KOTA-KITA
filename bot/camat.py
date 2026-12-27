@@ -59,6 +59,7 @@ from ai_workers.camat_ktp import (
 from ai_workers.camat_simulation import SimulasiMemberView
 from ai_workers.camat_welcome import compose, fill, resolve_command, setting, setting_with_media
 from ai_workers.camat_role_jobs import start_role_jobs
+from ai_workers.camat_buttons import ActionButton, DecisionButton
 from ai_workers.camat_voice import (
     announce_level_up as _announce_level_up,
     start_voice_points_loop, stop_voice_points_loop, on_voice_state_update,
@@ -86,6 +87,7 @@ class CamatBot(commands.Bot):
     async def setup_hook(self):
         self.add_dynamic_items(StreamerButton)
         self.add_view(SuggestionPanelView())
+        self.add_dynamic_items(ActionButton, DecisionButton)
 
         init_exp_database()
         init_ktp_database()

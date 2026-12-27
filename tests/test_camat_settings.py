@@ -130,6 +130,7 @@ class CamatSettingsTests(unittest.TestCase):
         old.set_footer(text="kaki")
 
         class Message:
+            components = []
             attachments = []
             embeds = [old]
             content = ""
@@ -181,6 +182,79 @@ class CamatSettingsTests(unittest.TestCase):
         post("", body)
         asyncio.run(jobs._embed_job(Guild(), api.claim_embed_job()))
         self.assertEqual(len(edits), 1)
+
+    def test_buttons_thread_voting_and_role_approval(self):
+        import discord
+        from ai_workers import camat_buttons as kb
+        from ai_workers import camat_role_jobs as jobs
+        base = "/api/v1/settings/bots/pak_camat/embed"
+        api.publish_channels([{"id": "55", "name": "umum", "category": ""}])
+        api.publish_roles([{"id": "7", "name": "Gamer", "position": 1}])
+        send = lambda **body: self.client.post(base, headers=self.headers, json={
+            "channel_id": "55", "title": "A", **body})
+        button = {"label": "Minta", "action": "role_add", "roles": ["7"], "channel_id": "55", "style": "green"}
+        self.assertEqual(send(buttons=[{**button, "roles": ["999"]}]).status_code, 400)
+        self.assertEqual(send(buttons=[{"label": "x", "action": "link", "url": "abc"}]).status_code, 400)
+        self.assertEqual(send(buttons=[button] * 26).status_code, 400)
+        link = {"label": "Web", "action": "link", "url": "https://kota.example/a"}
+        self.assertEqual(send(buttons=[button, link], voting=True, thread_name="Diskusi").status_code, 200)
+        sent, reactions, threads = [], [], []
+
+        class Sent:
+            async def add_reaction(self, emoji):
+                reactions.append(emoji)
+
+            async def create_thread(self, name):
+                threads.append(name)
+
+        class Channel:
+            name = "umum"
+
+            async def send(self, **kwargs):
+                sent.append(kwargs)
+                return Sent()
+
+        class Guild:
+            roles = []
+
+            def get_channel(self, channel_id):
+                return Channel()
+
+        async def run():
+            await jobs._embed_job(Guild(), api.claim_embed_job())
+            return sent[0]["view"].children
+
+        children = asyncio.run(run())
+        self.assertEqual((reactions, threads), (["\u2705", "\u274c"], ["Diskusi"]))
+        self.assertEqual([getattr(c, "url", None) for c in children][1], link["url"])
+        stored = api.get_button(int(children[0].custom_id.split(":")[-1]))
+        self.assertEqual(stored["roles"], ["7"])
+
+        class Role:
+            def __init__(self, name, position=1, **permissions):
+                self.name, self.position, self.managed = name, position, False
+                self.permissions = discord.Permissions(**permissions)
+
+            def is_default(self):
+                return False
+
+            def __lt__(self, other):
+                return self.position < other.position
+
+        me = type("Me", (), {"top_role": Role("Pak Camat", 10)})()
+        server = type("G", (), {"me": me, "owner_id": 1})()
+        self.assertTrue(kb.is_self_service(Role("\U0001f3ae Gamer"), server))
+        for blocked in (Role("\U0001f46e\U0001f3fb\u200d\u2642\ufe0f Satpol"), Role("\U0001f512narapidana"),
+                        Role("\u26a0\ufe0f Terlapor"), Role("Mod", ban_members=True), Role("Atas", 20)):
+            self.assertFalse(kb.is_self_service(blocked, server), blocked.name)
+        member = lambda uid, *roles: type("M", (), {"id": uid, "roles": list(roles)})()
+        self.assertTrue(kb.is_verifier(member(5, Role("Sekretaris")), server))
+        self.assertFalse(kb.is_verifier(member(5, Role("Satpol")), server))
+
+        first = api.create_role_request(9, 5, 7)
+        self.assertIsNone(api.create_role_request(9, 5, 7))
+        self.assertTrue(api.decide_role_request(first, "DITOLAK", 1))
+        self.assertFalse(api.decide_role_request(first, "DISETUJUI", 1))
 
     def test_every_preview_commands_and_role_jobs(self):
         base = "/api/v1/settings/bots/pak_camat"

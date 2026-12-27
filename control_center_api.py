@@ -297,6 +297,20 @@ def _init_db():
             )
         """)
         con.execute("""
+            CREATE TABLE IF NOT EXISTS cc_roles (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER NOT NULL
+            )
+        """)
+        con.execute("CREATE TABLE IF NOT EXISTS cc_buttons (id INTEGER PRIMARY KEY AUTOINCREMENT, config TEXT NOT NULL)")
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS cc_role_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                guild_id TEXT NOT NULL, user_id TEXT NOT NULL, role_id TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'MENUNGGU', decided_by TEXT NOT NULL DEFAULT ''
+            )
+        """)
+        con.execute("""
             CREATE TABLE IF NOT EXISTS cc_notifications (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -944,7 +958,47 @@ def camat_embed_info():
     with _db() as con:
         channels = con.execute("SELECT id,name,category FROM cc_channels ORDER BY position").fetchall()
         jobs = con.execute("SELECT id,created_at,status,result FROM cc_embed_jobs ORDER BY id DESC LIMIT 5").fetchall()
-    return jsonify({"ok": True, "channels": [dict(r) for r in channels], "jobs": [dict(r) for r in jobs]})
+        roles = con.execute("SELECT id,name FROM cc_roles ORDER BY position DESC").fetchall()
+    return jsonify({"ok": True, "channels": [dict(r) for r in channels], "jobs": [dict(r) for r in jobs],
+                    "roles": [dict(r) for r in roles]})
+
+
+def _clean_buttons(con, raw):
+    """Periksa daftar tombol dari aplikasi; hanya kolom yang dipakai yang disimpan."""
+    if not isinstance(raw, list) or len(raw) > 25:
+        raise ValueError("Maksimal 25 tombol.")
+    buttons = []
+    for number, item in enumerate(raw, 1):
+        item = item if isinstance(item, dict) else {}
+        label = str(item.get("label") or "").strip()
+        action = item.get("action")
+        style = item.get("style") or "blue"
+        if not 1 <= len(label) <= 80:
+            raise ValueError(f"Tombol {number}: teks tombol 1-80 karakter.")
+        if style not in ("blue", "grey", "green", "red"):
+            raise ValueError(f"Tombol {number}: warna tidak dikenal.")
+        button = {"label": label, "style": style, "action": action}
+        if action == "reply":
+            button["text"] = str(item.get("text") or "").strip()
+            if not 1 <= len(button["text"]) <= 1800:
+                raise ValueError(f"Tombol {number}: isi balasan 1-1800 karakter.")
+        elif action == "link":
+            button["url"] = str(item.get("url") or "").strip()
+            if len(button["url"]) > 512 or not re.fullmatch(r"https?://[^\s]+\.[^\s]+", button["url"]):
+                raise ValueError(f"Tombol {number}: alamat link harus diawali https://.")
+        elif action == "role_add":
+            allowed = {row["id"] for row in con.execute("SELECT id FROM cc_roles")}
+            chosen = item.get("roles") if isinstance(item.get("roles"), list) else []
+            button["roles"] = list(dict.fromkeys(str(value) for value in chosen))
+            if not 1 <= len(button["roles"]) <= 25 or not set(button["roles"]) <= allowed:
+                raise ValueError(f"Tombol {number}: pilih 1-25 role yang boleh diminta.")
+            button["channel_id"] = str(item.get("channel_id") or "")
+            if not con.execute("SELECT 1 FROM cc_channels WHERE id=?", (button["channel_id"],)).fetchone():
+                raise ValueError(f"Tombol {number}: pilih channel verifikasi.")
+        elif action != "role_remove":
+            raise ValueError(f"Tombol {number}: pilih fungsi tombol.")
+        buttons.append(button)
+    return buttons
 
 
 def _footer_icon(body):
@@ -1023,6 +1077,19 @@ def camat_embed_send():
     with _db() as con:
         if not link and not con.execute("SELECT 1 FROM cc_channels WHERE id=?", (data["channel_id"],)).fetchone():
             return _json_error("Pilih channel tujuan.", 400)
+        try:
+            # None berarti tombol lama dibiarkan (hanya mungkin saat mengedit).
+            data["buttons"] = None
+            if not data["embed"]:
+                data["buttons"] = []
+            elif "buttons" in body:
+                data["buttons"] = _clean_buttons(con, body["buttons"])
+        except ValueError as exc:
+            return _json_error(str(exc), 400)
+        data["voting"] = not link and body.get("voting") is True
+        data["thread_name"] = "" if link else str(body.get("thread_name") or "").strip()
+        if len(data["thread_name"]) > 100:
+            return _json_error("Judul thread maksimal 100 karakter.", 400)
         job_id = _new_embed_job(con, data, media)
     return jsonify({"ok": True, "id": job_id})
 
@@ -1074,6 +1141,59 @@ def finish_load_job(job_id, loaded=None, image=None, error=""):
                      image, job_id))
 
 
+def publish_roles(roles):
+    """Dipakai Pak Camat: role yang boleh diminta lewat tombol."""
+    with _db(timeout=2) as con:
+        con.execute("DELETE FROM cc_roles")
+        con.executemany("INSERT INTO cc_roles(id,name,position) VALUES(?,?,?)",
+                        [(r["id"], r["name"], r["position"]) for r in roles])
+
+
+def save_buttons(buttons):
+    with _db() as con:
+        return [con.execute("INSERT INTO cc_buttons(config) VALUES(?)",
+                            (json.dumps(button, ensure_ascii=False),)).lastrowid for button in buttons]
+
+
+def get_button(button_id):
+    with _db(timeout=2) as con:
+        row = con.execute("SELECT config FROM cc_buttons WHERE id=?", (button_id,)).fetchone()
+    return json.loads(row["config"]) if row else None
+
+
+def create_role_request(guild_id, user_id, role_id):
+    """Nomor permintaan baru, atau None bila permintaan yang sama masih menunggu."""
+    key = (str(guild_id), str(user_id), str(role_id))
+    with _db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        if con.execute("SELECT 1 FROM cc_role_requests WHERE guild_id=? AND user_id=? AND role_id=? "
+                       "AND status='MENUNGGU'", key).fetchone():
+            return None
+        return con.execute("INSERT INTO cc_role_requests(guild_id,user_id,role_id) VALUES(?,?,?)", key).lastrowid
+
+
+def get_role_request(request_id):
+    with _db() as con:
+        row = con.execute("SELECT * FROM cc_role_requests WHERE id=?", (request_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def decide_role_request(request_id, status, staff_id):
+    with _db() as con:
+        return con.execute("UPDATE cc_role_requests SET status=?, decided_by=? WHERE id=? AND status='MENUNGGU'",
+                           (status, str(staff_id), request_id)).rowcount == 1
+
+
+def reopen_role_request(request_id):
+    with _db() as con:
+        con.execute("UPDATE cc_role_requests SET status='MENUNGGU', decided_by='' WHERE id=?", (request_id,))
+
+
+def drop_role_request(request_id):
+    with _db() as con:
+        con.execute("DELETE FROM cc_role_requests WHERE id=?", (request_id,))
+
+
 def publish_channels(channels):
     """Dipakai Pak Camat: daftar channel yang bisa ia kirimi embed."""
     with _db(timeout=2) as con:
@@ -1101,7 +1221,7 @@ def finish_embed_job(job_id, result, ok=True):
         row = con.execute("SELECT data FROM cc_embed_jobs WHERE id=?", (job_id,)).fetchone()
         editing = json.loads(row["data"]).get("action") == "edit"
         # Masuk ke log, menu notifikasi, dan halaman notifikasi.
-        level = "error" if not ok else "warning" if "Tidak dikenali" in result else "info"
+        level = "error" if not ok else "warning" if "Tidak dikenali" in result or "gagal" in result else "info"
         event = (level, "bot", "Edit pesan" if editing else "Kirim pesan",
                  ("PESAN_DIEDIT" if editing else "PESAN_TERKIRIM") if ok else "PESAN_GAGAL",
                  result[:500].replace("\n", " "), "")

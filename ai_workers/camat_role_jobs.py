@@ -8,6 +8,8 @@ import re
 import aiohttp
 import discord
 
+from ai_workers.camat_buttons import build_view, is_self_service, read_buttons
+
 _task = None
 
 
@@ -53,6 +55,39 @@ def _extension(media: bytes) -> str:
     if media[8:12] == b"WEBP":
         return "webp"
     return "jpg"
+
+
+def _requestable_roles(guild):
+    return [{"id": str(role.id), "name": role.name, "position": role.position}
+            for role in guild.roles if is_self_service(role, guild)]
+
+
+async def _new_view(guild, buttons):
+    """Simpan isi tombol lalu susun tampilannya."""
+    from control_center_api import save_buttons
+
+    for button in buttons:
+        if button["action"] == "reply":
+            button["text"] = _tag_roles(button["text"], guild.roles)
+    ids = await asyncio.to_thread(save_buttons, buttons)
+    return build_view(buttons, ids)
+
+
+async def _extras(message, data) -> str:
+    """Voting dan thread setelah pesan terkirim; kembalikan catatan bila gagal."""
+    notes = ""
+    if data.get("voting"):
+        try:
+            for emoji in ("\u2705", "\u274c"):
+                await message.add_reaction(emoji)
+        except discord.HTTPException:
+            notes += "\nVoting gagal dipasang (cek izin Add Reactions)."
+    if data.get("thread_name"):
+        try:
+            await message.create_thread(name=data["thread_name"])
+        except discord.HTTPException:
+            notes += "\nThread gagal dibuat (cek izin Create Public Threads)."
+    return notes
 
 
 async def _role_job(guild, job):
@@ -121,8 +156,12 @@ async def _load_job(guild, job):
         return
     embed = message.embeds[0] if message.embeds else None
     text = (embed.description if embed else message.content) or ""
+    buttons, foreign = await asyncio.to_thread(read_buttons, message)
     for role in guild.roles:  # tampilkan kembali sebagai "@Nama Role" di aplikasi
         text = text.replace(f"<@&{role.id}>", "@" + role.name)
+        for button in buttons:
+            if button["action"] == "reply":
+                button["text"] = button["text"].replace(f"<@&{role.id}>", "@" + role.name)
     icon_url = embed.footer.icon_url if embed else None
     image = icon = None
     try:
@@ -132,6 +171,8 @@ async def _load_job(guild, job):
         logging.warning("Gambar pesan lama tidak bisa diunduh")
     loaded = {
         "embed": embed is not None,
+        "buttons": buttons,
+        "buttons_locked": foreign,
         "title": (embed.title if embed else "") or "",
         "description": text,
         "color": f"#{embed.color.value:06X}" if embed and embed.color else "#5865F2",
@@ -191,6 +232,9 @@ async def _edit_job(guild, job):
         else:
             changes["embeds"] = []
             changes["content"] = description or None
+        # Tombol hanya diganti bila semuanya buatan aplikasi; komponen fitur lain dibiarkan.
+        if data.get("buttons") is not None and not (await asyncio.to_thread(read_buttons, message))[1]:
+            changes["view"] = await _new_view(guild, data["buttons"])
         await message.edit(**changes)
     except (aiohttp.ClientError, asyncio.TimeoutError, discord.HTTPException) as exc:
         await asyncio.to_thread(finish_embed_job, job["id"],
@@ -238,17 +282,21 @@ async def _embed_job(guild, job):
         extra["content"] = description or None
     # Tag role tampil, tetapi tidak membunyikan notifikasi ke anggotanya.
     extra["allowed_mentions"] = discord.AllowedMentions.none()
+    if data.get("buttons"):
+        extra["view"] = await _new_view(guild, data["buttons"])
     try:
-        await channel.send(**extra)
+        message = await channel.send(**extra)
     except discord.HTTPException as exc:
         await asyncio.to_thread(finish_embed_job, job["id"],
                                 f"Gagal kirim ke #{channel.name} ({type(exc).__name__}, cek izin bot).", False)
         return
-    await asyncio.to_thread(finish_embed_job, job["id"], f"Terkirim ke #{channel.name}." + _tag_report(description))
+    notes = await _extras(message, data)
+    await asyncio.to_thread(finish_embed_job, job["id"],
+                            f"Terkirim ke #{channel.name}." + notes + _tag_report(description))
 
 
 async def _run(bot, guild_channel_id):
-    from control_center_api import claim_embed_job, claim_role_job, publish_channels
+    from control_center_api import claim_embed_job, claim_role_job, publish_channels, publish_roles
 
     tick = 0
     while not bot.is_closed():
@@ -260,6 +308,7 @@ async def _run(bot, guild_channel_id):
             guild = channel.guild
             if tick % 30 == 0:  # daftar channel disegarkan tiap 1 menit
                 await asyncio.to_thread(publish_channels, _sendable_channels(guild))
+                await asyncio.to_thread(publish_roles, _requestable_roles(guild))
             tick += 1
             role_job = await asyncio.to_thread(claim_role_job)
             if role_job:
