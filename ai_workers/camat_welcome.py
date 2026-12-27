@@ -86,6 +86,9 @@ def features() -> dict:
         "embed": feature(
             "Kirim Pesan", "Pesan dikirim Pak Camat ke channel yang dipilih.",
             kind="embed_send", toggle=False),
+        "edit_message": feature(
+            "Edit Pesan", "Tempel link pesan yang pernah dikirim Pak Camat, lalu muat dan ubah isinya.",
+            kind="embed_edit", toggle=False),
         "suggestion": feature(
             "Kritik & Saran", "Tanggal dan jam ditambahkan otomatis di belakang footer.",
             ("title", "Judul saran", "text", "💡 SARAN WARGA KOTA KITA"),

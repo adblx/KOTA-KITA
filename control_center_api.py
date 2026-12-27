@@ -991,7 +991,15 @@ def camat_embed_send():
     for key, label, limit in limits:
         if len(data[key]) > limit:
             return _json_error(f"{label} maksimal {limit} karakter.", 400)
-    if not data["title"] and not data["description"] and not body.get("media"):
+    link = str(body.get("message_link") or "").strip()
+    data["action"] = "edit" if link else "send"
+    data["keep_image"] = bool(link) and body.get("keep_image") is True
+    if link:
+        target = _MESSAGE_LINK.fullmatch(link)
+        if not target:
+            return _json_error("Link pesan tidak valid.", 400)
+        data["guild_id"], data["channel_id"], data["message_id"] = target.groups()
+    if not data["title"] and not data["description"] and not body.get("media") and not data["keep_image"]:
         return _json_error("Isi pesan atau tambahkan gambar.", 400)
     data["color"] = data["color"] or "#5865F2"
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", data["color"]):
@@ -1001,11 +1009,57 @@ def camat_embed_send():
     except ValueError as exc:
         return _json_error(str(exc), 400)
     with _db() as con:
-        if not con.execute("SELECT 1 FROM cc_channels WHERE id=?", (data["channel_id"],)).fetchone():
+        if not link and not con.execute("SELECT 1 FROM cc_channels WHERE id=?", (data["channel_id"],)).fetchone():
             return _json_error("Pilih channel tujuan.", 400)
-        con.execute("INSERT INTO cc_embed_jobs(data,media) VALUES(?,?)",
-                    (json.dumps(data, ensure_ascii=False), media))
-    return jsonify({"ok": True})
+        job_id = _new_embed_job(con, data, media)
+    return jsonify({"ok": True, "id": job_id})
+
+
+_MESSAGE_LINK = re.compile(
+    r"https://(?:ptb\.|canary\.)?discord(?:app)?\.com/channels/([0-9]+)/([0-9]+)/([0-9]+)/?")
+
+
+def _new_embed_job(con, data, media=None):
+    # Gambar pesan yang pernah dimuat tidak perlu disimpan lama.
+    con.execute("UPDATE cc_embed_jobs SET media=NULL WHERE status!='MENUNGGU' AND created_at < datetime('now','-1 hour')")
+    return con.execute("INSERT INTO cc_embed_jobs(data,media) VALUES(?,?)",
+                       (json.dumps(data, ensure_ascii=False), media)).lastrowid
+
+
+@app.post("/api/v1/settings/bots/pak_camat/embed/load")
+@require_roles("Owner")
+def camat_embed_load():
+    link = str((request.get_json(silent=True) or {}).get("message_link") or "").strip()
+    target = _MESSAGE_LINK.fullmatch(link)
+    if not target:
+        return _json_error("Link pesan tidak valid. Salin lewat 'Salin Tautan Pesan' di Discord.", 400)
+    data = dict(zip(("guild_id", "channel_id", "message_id"), target.groups()), action="load")
+    with _db() as con:
+        return jsonify({"ok": True, "id": _new_embed_job(con, data)})
+
+
+@app.get("/api/v1/settings/bots/pak_camat/embed/jobs/<int:job_id>")
+@require_roles("Owner")
+def camat_embed_job_status(job_id):
+    with _db() as con:
+        row = con.execute("SELECT * FROM cc_embed_jobs WHERE id=?", (job_id,)).fetchone()
+    if not row:
+        return _json_error("Permintaan tidak ditemukan.", 404)
+    data = json.loads(row["data"])
+    done_load = data.get("action") == "load" and row["status"] == "SELESAI"
+    return jsonify({"ok": True, "status": row["status"], "result": row["result"],
+                    "message": data.get("loaded") if done_load else None,
+                    "image": base64.b64encode(row["media"]).decode() if done_load and row["media"] else ""})
+
+
+def finish_load_job(job_id, loaded=None, image=None, error=""):
+    with _db() as con:
+        row = con.execute("SELECT data FROM cc_embed_jobs WHERE id=?", (job_id,)).fetchone()
+        data = json.loads(row["data"])
+        data["loaded"] = loaded
+        con.execute("UPDATE cc_embed_jobs SET status=?, result=?, data=?, media=? WHERE id=?",
+                    ("SELESAI" if loaded else "GAGAL", error[:500], json.dumps(data, ensure_ascii=False),
+                     image, job_id))
 
 
 def publish_channels(channels):
@@ -1032,6 +1086,16 @@ def finish_embed_job(job_id, result, ok=True):
         # Gambar tidak disimpan setelah terkirim supaya database tidak membengkak.
         con.execute("UPDATE cc_embed_jobs SET status=?, result=?, media=NULL WHERE id=?",
                     ("SELESAI" if ok else "GAGAL", result[:500], job_id))
+        row = con.execute("SELECT data FROM cc_embed_jobs WHERE id=?", (job_id,)).fetchone()
+        editing = json.loads(row["data"]).get("action") == "edit"
+        # Masuk ke log, menu notifikasi, dan halaman notifikasi.
+        level = "error" if not ok else "warning" if "Tidak dikenali" in result else "info"
+        event = (level, "bot", "Edit pesan" if editing else "Kirim pesan",
+                 ("PESAN_DIEDIT" if editing else "PESAN_TERKIRIM") if ok else "PESAN_GAGAL",
+                 result[:500].replace("\n", " "), "")
+        for table in ("cc_diagnostic_logs", "cc_notifications"):
+            con.execute(f"INSERT INTO {table}(level,source,operation,code,message,endpoint) VALUES(?,?,?,?,?,?)",
+                        event)
 
 
 @app.post("/api/v1/diagnostics")

@@ -103,7 +103,7 @@ class CamatSettingsTests(unittest.TestCase):
         self.assertEqual(
             jobs._tag_roles("@👨🏻‍💼 Walikota, @👨🏻‍💼Wakil Walikota, @Subscribe @everyone", Guild.roles),
             "<@&2>, <@&3>, @Subscribe @everyone")
-        self.assertEqual(jobs._tag_report("<@&2> - a\n@Humas - b"), "\nRole di-tag: 1. Tidak dikenali: Humas")
+        self.assertEqual(jobs._tag_report("<@&2> - a\n@Humas - b"), "\nTidak dikenali: Humas")
 
         frames = [Image.new("RGB", (400, 200), c) for c in ("black", "white")]
         gif = io.BytesIO()
@@ -119,6 +119,59 @@ class CamatSettingsTests(unittest.TestCase):
         self.assertEqual(sent[1]["content"], "@everyone halo")
         self.assertFalse(sent[1]["allowed_mentions"].everyone)
         self.assertEqual(sent[1]["file"].filename, "gambar.gif")
+
+    def test_load_and_edit_message_by_link(self):
+        import discord
+        from ai_workers import camat_role_jobs as jobs
+        base = "/api/v1/settings/bots/pak_camat/embed"
+        link = "https://discord.com/channels/9/55/777"
+        edits = []
+        old = discord.Embed(title="Lama", description="Halo <@&2>", color=0x112233)
+        old.set_footer(text="kaki")
+
+        class Message:
+            attachments = []
+            embeds = [old]
+            content = ""
+            author = type("A", (), {"id": 1})()
+
+            async def edit(self, **kwargs):
+                edits.append(kwargs)
+
+        class Channel:
+            name = "umum"
+
+            async def fetch_message(self, message_id):
+                return Message()
+
+        class Guild:
+            id = 9
+            me = type("M", (), {"id": 1})()
+            roles = [type("R", (), {"id": 2, "name": "Satpol", "is_default": lambda self: False})()]
+
+            def get_channel(self, channel_id):
+                return Channel()
+
+        post = lambda path, body: self.client.post(base + path, headers=self.headers, json=body)
+        self.assertEqual(post("/load", {"message_link": "halo"}).status_code, 400)
+        job_id = post("/load", {"message_link": link}).get_json()["id"]
+        asyncio.run(jobs._embed_job(Guild(), api.claim_embed_job()))
+        status = self.client.get(f"{base}/jobs/{job_id}", headers=self.headers).get_json()
+        self.assertEqual(status["message"]["description"], "Halo @Satpol")
+        self.assertEqual(status["message"]["color"], "#112233")
+        body = {"message_link": link, "title": "Baru", "description": "Hai @Satpol", "keep_image": True}
+        self.assertEqual(post("", body).status_code, 200)
+        asyncio.run(jobs._embed_job(Guild(), api.claim_embed_job()))
+        self.assertEqual(edits[0]["embeds"][0].title, "Baru")
+        self.assertEqual(edits[0]["embeds"][0].description, "Hai <@&2>")
+        self.assertIsNone(edits[0]["embeds"][0].footer.text)
+        self.assertNotIn("attachments", edits[0])
+        notes = self.client.get("/api/v1/notifications", headers=self.headers).get_json()["notifications"]
+        self.assertEqual((notes[0]["code"], notes[0]["level"]), ("PESAN_DIEDIT", "info"))
+        Guild.me.id = 2
+        post("", body)
+        asyncio.run(jobs._embed_job(Guild(), api.claim_embed_job()))
+        self.assertEqual(len(edits), 1)
 
     def test_every_preview_commands_and_role_jobs(self):
         base = "/api/v1/settings/bots/pak_camat"

@@ -4,6 +4,7 @@ import io
 import logging
 import re
 
+import aiohttp
 import discord
 
 _task = None
@@ -38,11 +39,8 @@ def _tag_report(description: str) -> str:
     """Ringkasan untuk riwayat di aplikasi: tag yang berhasil dan yang tidak dikenali."""
     if "@" not in description:
         return ""
-    report = f"\nRole di-tag: {len(re.findall(r'<@&[0-9]+>', description))}."
     unknown = [name.strip() for name in re.findall(r"(?<!<)@([^\n,@<\-]{1,30})", description)]
-    if unknown:
-        report += " Tidak dikenali: " + ", ".join(unknown[:6])
-    return report
+    return "\nTidak dikenali: " + ", ".join(unknown[:6]) if unknown else ""
 
 
 def _extension(media: bytes) -> str:
@@ -74,10 +72,124 @@ async def _role_job(guild, job):
     await asyncio.to_thread(finish_role_job, job["id"], "\n".join(results))
 
 
+async def _download(url: str) -> bytes:
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+        async with session.get(url) as response:
+            response.raise_for_status()
+            return await response.read()
+
+
+async def _old_image(message) -> bytes | None:
+    """Gambar yang sudah ada di pesan, bila tersimpan di Discord."""
+    for attachment in message.attachments:
+        if (attachment.content_type or "").startswith("image/"):
+            return await attachment.read()
+    url = message.embeds[0].image.url if message.embeds else None
+    if url and re.match(r"https://(cdn\.discordapp\.com|media\.discordapp\.net)/", url):
+        return await _download(url)
+    return None
+
+
+async def _find_message(guild, data):
+    """(pesan, channel, alasan_gagal). Hanya pesan milik Pak Camat yang boleh diedit."""
+    if int(data["guild_id"]) != guild.id:
+        return None, None, "Link pesan berasal dari server lain."
+    find = getattr(guild, "get_channel_or_thread", guild.get_channel)
+    channel = find(int(data["channel_id"]))
+    if channel is None:
+        return None, None, "Channel pesan tidak ditemukan."
+    try:
+        message = await channel.fetch_message(int(data["message_id"]))
+    except discord.HTTPException:
+        return None, None, "Pesan tidak ditemukan atau bot tidak bisa membacanya."
+    if message.author.id != guild.me.id:
+        return None, None, "Hanya pesan yang dikirim Pak Camat yang bisa diedit."
+    return message, channel, ""
+
+
+async def _load_job(guild, job):
+    from control_center_api import finish_load_job
+
+    message, _, error = await _find_message(guild, job["data"])
+    if message is None:
+        await asyncio.to_thread(finish_load_job, job["id"], error=error)
+        return
+    embed = message.embeds[0] if message.embeds else None
+    text = (embed.description if embed else message.content) or ""
+    for role in guild.roles:  # tampilkan kembali sebagai "@Nama Role" di aplikasi
+        text = text.replace(f"<@&{role.id}>", "@" + role.name)
+    try:
+        image = await _old_image(message)
+    except (aiohttp.ClientError, asyncio.TimeoutError, discord.HTTPException):
+        image = None
+    loaded = {
+        "embed": embed is not None,
+        "title": (embed.title if embed else "") or "",
+        "description": text,
+        "color": f"#{embed.color.value:06X}" if embed and embed.color else "#5865F2",
+        "footer": (embed.footer.text if embed else "") or "",
+        "has_image": image is not None or bool(embed and embed.image.url),
+    }
+    await asyncio.to_thread(finish_load_job, job["id"], loaded, image)
+
+
+async def _edit_job(guild, job):
+    from control_center_api import finish_embed_job
+
+    data = job["data"]
+    message, channel, error = await _find_message(guild, data)
+    if message is None:
+        await asyncio.to_thread(finish_embed_job, job["id"], error, False)
+        return
+    description = _tag_roles(data["description"], guild.roles)
+    media = job["media"]
+    old = message.embeds[0] if message.embeds else None
+    try:
+        if media is None and data["keep_image"]:
+            media = await _old_image(message)
+        filename = f"gambar.{_extension(media)}" if media else None
+        changes = {"allowed_mentions": discord.AllowedMentions.none()}
+        # Gambar lama yang tidak bisa diunduh ulang dibiarkan apa adanya.
+        if media or not data["keep_image"]:
+            changes["attachments"] = [discord.File(io.BytesIO(media), filename=filename)] if media else []
+        if data["embed"]:
+            embed = old.copy() if old else discord.Embed()
+            embed.title = data["title"] or None
+            embed.description = description or None
+            embed.color = int(data["color"][1:], 16)
+            if data["footer"]:
+                embed.set_footer(text=data["footer"], icon_url=embed.footer.icon_url)
+            else:
+                embed.remove_footer()
+            if filename:
+                embed.set_image(url=f"attachment://{filename}")
+            elif not data["keep_image"]:
+                embed.set_image(url=None)
+            changes["embeds"] = [embed, *message.embeds[1:]]
+            if old is None:
+                changes["content"] = None
+        else:
+            changes["embeds"] = []
+            changes["content"] = description or None
+        await message.edit(**changes)
+    except (aiohttp.ClientError, asyncio.TimeoutError, discord.HTTPException) as exc:
+        await asyncio.to_thread(finish_embed_job, job["id"],
+                                f"Gagal mengedit pesan di #{channel.name} ({type(exc).__name__}).", False)
+        return
+    await asyncio.to_thread(finish_embed_job, job["id"],
+                            f"Pesan di #{channel.name} berhasil diedit." + _tag_report(description))
+
+
 async def _embed_job(guild, job):
     from control_center_api import finish_embed_job
 
     data = job["data"]
+    if data.get("action") == "load":
+        await _load_job(guild, job)
+        return
+    if data.get("action") == "edit":
+        await _edit_job(guild, job)
+        return
     channel = guild.get_channel(int(data["channel_id"]))
     if channel is None:
         await asyncio.to_thread(finish_embed_job, job["id"], "Channel tidak ditemukan.", False)
@@ -115,13 +227,13 @@ async def _run(bot, guild_channel_id):
 
     tick = 0
     while not bot.is_closed():
-        await asyncio.sleep(5)
+        await asyncio.sleep(2)
         try:
             channel = bot.get_channel(guild_channel_id)
             if channel is None:
                 continue
             guild = channel.guild
-            if tick % 12 == 0:  # daftar channel disegarkan tiap 1 menit
+            if tick % 30 == 0:  # daftar channel disegarkan tiap 1 menit
                 await asyncio.to_thread(publish_channels, _sendable_channels(guild))
             tick += 1
             role_job = await asyncio.to_thread(claim_role_job)
