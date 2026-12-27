@@ -83,6 +83,9 @@ def features() -> dict:
         "role_creation": feature(
             "Buat Role", "Tulis satu nama role per baris. Izin yang dicentang berlaku untuk semuanya.",
             kind="role_batch", toggle=False),
+        "embed": feature(
+            "Kirim Pesan Embed", "Pesan dikirim Pak Camat ke channel yang dipilih.",
+            kind="embed_send", toggle=False),
         "suggestion": feature(
             "Kritik & Saran", "Tanggal dan jam ditambahkan otomatis di belakang footer.",
             ("title", "Judul saran", "text", "💡 SARAN WARGA KOTA KITA"),

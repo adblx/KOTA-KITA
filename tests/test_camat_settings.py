@@ -58,6 +58,38 @@ class CamatSettingsTests(unittest.TestCase):
         features = self.client.get("/api/v1/settings/bots/pak_camat", headers=self.headers).get_json()["features"]
         self.assertTrue({"afk", "ghost_ping", "ktp", "rank", "leaderboard", "goodbye", "suggestion", "role_creation"} <= {f["id"] for f in features})
 
+    def test_embed_job_is_sent_to_chosen_channel(self):
+        import discord
+        from ai_workers import camat_role_jobs as jobs
+        url = "/api/v1/settings/bots/pak_camat/embed"
+        api.publish_channels([{"id": "55", "name": "umum", "category": ""}])
+        send = lambda body: self.client.post(url, headers=self.headers, json=body).status_code
+        self.assertEqual(send({"channel_id": "1", "title": "A"}), 400)
+        self.assertEqual(send({"channel_id": "55"}), 400)
+        self.assertEqual(send({"channel_id": "55", "title": "A", "color": "merah"}), 400)
+        out = io.BytesIO()
+        Image.new("RGB", (30, 20)).save(out, "PNG")
+        self.assertEqual(send({"channel_id": "55", "title": "A", "description": "B", "color": "#ff0000",
+                               "media": base64.b64encode(out.getvalue()).decode()}), 200)
+        sent = []
+
+        class Channel:
+            name = "umum"
+
+            async def send(self, **kwargs):
+                sent.append(kwargs)
+
+        class Guild:
+            def get_channel(self, channel_id):
+                return Channel() if channel_id == 55 else None
+
+        asyncio.run(jobs._embed_job(Guild(), api.claim_embed_job()))
+        self.assertEqual(sent[0]["embed"].color, discord.Color(0xFF0000))
+        self.assertEqual(sent[0]["embed"].image.url, "attachment://gambar.png")
+        info = self.client.get(url, headers=self.headers).get_json()
+        self.assertEqual(info["jobs"][0]["status"], "SELESAI")
+        self.assertIsNone(api.claim_embed_job())
+
     def test_every_preview_commands_and_role_jobs(self):
         base = "/api/v1/settings/bots/pak_camat"
         out = io.BytesIO()

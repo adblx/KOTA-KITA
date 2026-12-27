@@ -282,6 +282,21 @@ def _init_db():
             )
         """)
         con.execute("""
+            CREATE TABLE IF NOT EXISTS cc_channels (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, position INTEGER NOT NULL
+            )
+        """)
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS cc_embed_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                data TEXT NOT NULL,
+                media BLOB,
+                status TEXT NOT NULL DEFAULT 'MENUNGGU',
+                result TEXT NOT NULL DEFAULT ''
+            )
+        """)
+        con.execute("""
             CREATE TABLE IF NOT EXISTS cc_notifications (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -921,6 +936,68 @@ def claim_role_job():
 def finish_role_job(job_id, result):
     with _db() as con:
         con.execute("UPDATE cc_role_jobs SET status='SELESAI', result=? WHERE id=?", (result[:1500], job_id))
+
+
+@app.get("/api/v1/settings/bots/pak_camat/embed")
+@require_roles("Owner")
+def camat_embed_info():
+    with _db() as con:
+        channels = con.execute("SELECT id,name,category FROM cc_channels ORDER BY position").fetchall()
+        jobs = con.execute("SELECT id,created_at,status,result FROM cc_embed_jobs ORDER BY id DESC LIMIT 5").fetchall()
+    return jsonify({"ok": True, "channels": [dict(r) for r in channels], "jobs": [dict(r) for r in jobs]})
+
+
+@app.post("/api/v1/settings/bots/pak_camat/embed")
+@require_roles("Owner")
+def camat_embed_send():
+    body = request.get_json(silent=True) or {}
+    data = {key: str(body.get(key) or "").strip()
+            for key in ("channel_id", "title", "description", "color", "footer")}
+    limits = (("title", "Judul", 256), ("description", "Isi pesan", 4000), ("footer", "Footer", 200))
+    for key, label, limit in limits:
+        if len(data[key]) > limit:
+            return _json_error(f"{label} maksimal {limit} karakter.", 400)
+    if not data["title"] and not data["description"]:
+        return _json_error("Isi judul atau isi pesan.", 400)
+    data["color"] = data["color"] or "#5865F2"
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", data["color"]):
+        return _json_error("Warna harus berformat #RRGGBB.", 400)
+    try:
+        media = _decode_media(body["media"])[0] if body.get("media") else None
+    except ValueError as exc:
+        return _json_error(str(exc), 400)
+    with _db() as con:
+        if not con.execute("SELECT 1 FROM cc_channels WHERE id=?", (data["channel_id"],)).fetchone():
+            return _json_error("Pilih channel tujuan.", 400)
+        con.execute("INSERT INTO cc_embed_jobs(data,media) VALUES(?,?)",
+                    (json.dumps(data, ensure_ascii=False), media))
+    return jsonify({"ok": True})
+
+
+def publish_channels(channels):
+    """Dipakai Pak Camat: daftar channel yang bisa ia kirimi embed."""
+    with _db(timeout=2) as con:
+        con.execute("DELETE FROM cc_channels")
+        con.executemany("INSERT INTO cc_channels(id,name,category,position) VALUES(?,?,?,?)",
+                        [(c["id"], c["name"], c["category"], i) for i, c in enumerate(channels)])
+
+
+def claim_embed_job():
+    with _db(timeout=2) as con:
+        con.execute("""UPDATE cc_embed_jobs SET status='BATAL', media=NULL, result='Pak Camat tidak aktif saat diminta.'
+                       WHERE status='MENUNGGU' AND created_at < datetime('now','-10 minutes')""")
+        row = con.execute("SELECT * FROM cc_embed_jobs WHERE status='MENUNGGU' ORDER BY id LIMIT 1").fetchone()
+        if not row or con.execute("UPDATE cc_embed_jobs SET status='DIPROSES' WHERE id=? AND status='MENUNGGU'",
+                                  (row["id"],)).rowcount != 1:
+            return None
+    return {"id": row["id"], "data": json.loads(row["data"]), "media": row["media"]}
+
+
+def finish_embed_job(job_id, result, ok=True):
+    with _db() as con:
+        # Gambar tidak disimpan setelah terkirim supaya database tidak membengkak.
+        con.execute("UPDATE cc_embed_jobs SET status=?, result=?, media=NULL WHERE id=?",
+                    ("SELESAI" if ok else "GAGAL", result[:500], job_id))
 
 
 @app.post("/api/v1/diagnostics")
