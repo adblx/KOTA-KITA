@@ -72,6 +72,8 @@ def read_buttons(message):
 
 
 REPLY_SECONDS = 10  # balasan pribadi hilang sendiri setelah ini
+LONG_REPLY_SECONDS = 30  # teks panjang diberi waktu baca lebih lama
+LONG_TEXT = 200  # lebih dari sekian karakter dianggap panjang
 _timers = {}  # nomor pesan pribadi -> tugas penghapusnya
 _waiting = {}  # nomor balasan bertombol -> cara menghapusnya setelah tombol ditekan
 
@@ -82,11 +84,11 @@ def _cancel_delete(key):
         task.cancel()
 
 
-def _delete_later(key, delete):
+def _delete_later(key, delete, seconds=None):
     _cancel_delete(key)
 
     async def run():
-        await asyncio.sleep(REPLY_SECONDS)
+        await asyncio.sleep(seconds or REPLY_SECONDS)
         _timers.pop(key, None)
         try:
             await delete()
@@ -97,18 +99,20 @@ def _delete_later(key, delete):
 
 
 def _used(message):
-    """Tombol pada balasan pribadi ditekan: hapus balasan itu 10 detik lagi."""
-    delete = _waiting.pop(getattr(message, "id", None), None)
-    if delete:
-        _delete_later(message.id, delete)
+    """Tombol pada balasan pribadi ditekan: mulai hitungan hapus balasan itu."""
+    waiting = _waiting.pop(getattr(message, "id", None), None)
+    if waiting:
+        _delete_later(message.id, *waiting)
 
 
 async def _private(interaction, text, **kwargs):
     """Balasan yang hanya dilihat penekan.
 
-    Tanpa tombol: hilang setelah 10 detik. Bertombol: hilang 10 detik setelah tombolnya dipakai.
+    Tanpa tombol: hitungan hapus mulai saat muncul. Bertombol: mulai setelah tombolnya dipakai.
+    Lamanya 10 detik, atau 30 detik untuk teks panjang.
     """
     kwargs.setdefault("allowed_mentions", discord.AllowedMentions.none())
+    seconds = LONG_REPLY_SECONDS if len(text) > LONG_TEXT else None
     if interaction.response.is_done():
         sent = await interaction.followup.send(text, ephemeral=True, wait=True, **kwargs)
         delete = sent.delete
@@ -117,11 +121,11 @@ async def _private(interaction, text, **kwargs):
         delete = interaction.delete_original_response
         sent = await interaction.original_response() if "view" in kwargs else interaction
     if "view" not in kwargs:
-        _delete_later(sent.id, delete)
+        _delete_later(sent.id, delete, seconds)
         return
     if len(_waiting) > 500:  # buang catatan lama yang tombolnya tidak pernah ditekan
         _waiting.pop(next(iter(_waiting)))
-    _waiting[sent.id] = delete
+    _waiting[sent.id] = (delete, seconds)
 
 
 class RolePicker(discord.ui.View):
