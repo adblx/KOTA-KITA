@@ -963,7 +963,7 @@ def camat_embed_info():
                     "roles": [dict(r) for r in roles]})
 
 
-def _clean_buttons(con, raw):
+def _clean_buttons(con, raw, nested=False):
     """Periksa daftar tombol dari aplikasi; hanya kolom yang dipakai yang disimpan."""
     if not isinstance(raw, list) or len(raw) > 25:
         raise ValueError("Maksimal 25 tombol.")
@@ -982,6 +982,10 @@ def _clean_buttons(con, raw):
             button["text"] = str(item.get("text") or "").strip()
             if not 1 <= len(button["text"]) <= 1800:
                 raise ValueError(f"Tombol {number}: isi balasan 1-1800 karakter.")
+            if item.get("buttons"):
+                if nested:
+                    raise ValueError("Tombol lanjutan hanya boleh satu tingkat.")
+                button["buttons"] = _clean_buttons(con, item["buttons"], nested=True)
         elif action == "link":
             button["url"] = str(item.get("url") or "").strip()
             if len(button["url"]) > 512 or not re.fullmatch(r"https?://[^\s]+\.[^\s]+", button["url"]):

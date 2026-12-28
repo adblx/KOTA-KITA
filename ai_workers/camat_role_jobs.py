@@ -62,15 +62,28 @@ def _requestable_roles(guild):
             for role in guild.roles if is_self_service(role, guild)]
 
 
-async def _new_view(guild, buttons):
-    """Simpan isi tombol lalu susun tampilannya."""
+async def _save_tree(guild, buttons):
+    """Simpan tombol beserta tombol lanjutannya; kembalikan nomor simpanannya."""
     from control_center_api import save_buttons
 
     for button in buttons:
         if button["action"] == "reply":
             button["text"] = _tag_roles(button["text"], guild.roles)
-    ids = await asyncio.to_thread(save_buttons, buttons)
-    return build_view(buttons, ids)
+            if button.get("buttons"):
+                button["ids"] = await _save_tree(guild, button["buttons"])
+    return await asyncio.to_thread(save_buttons, buttons)
+
+
+async def _new_view(guild, buttons):
+    """Simpan isi tombol lalu susun tampilannya."""
+    return build_view(buttons, await _save_tree(guild, buttons)) if buttons else None
+
+
+def _readable_buttons(buttons, role):
+    for button in buttons:
+        if button["action"] == "reply":
+            button["text"] = button["text"].replace(f"<@&{role.id}>", "@" + role.name)
+            _readable_buttons(button.get("buttons", []), role)
 
 
 async def _extras(message, data) -> str:
@@ -159,9 +172,7 @@ async def _load_job(guild, job):
     buttons, foreign = await asyncio.to_thread(read_buttons, message)
     for role in guild.roles:  # tampilkan kembali sebagai "@Nama Role" di aplikasi
         text = text.replace(f"<@&{role.id}>", "@" + role.name)
-        for button in buttons:
-            if button["action"] == "reply":
-                button["text"] = button["text"].replace(f"<@&{role.id}>", "@" + role.name)
+        _readable_buttons(buttons, role)
     icon_url = embed.footer.icon_url if embed else None
     image = icon = None
     try:
@@ -291,8 +302,10 @@ async def _embed_job(guild, job):
                                 f"Gagal kirim ke #{channel.name} ({type(exc).__name__}, cek izin bot).", False)
         return
     notes = await _extras(message, data)
+    count = len(data.get("buttons") or [])
+    sent_with = f" dengan {count} tombol" if count else ""
     await asyncio.to_thread(finish_embed_job, job["id"],
-                            f"Terkirim ke #{channel.name}." + notes + _tag_report(description))
+                            f"Terkirim ke #{channel.name}{sent_with}." + notes + _tag_report(description))
 
 
 async def _run(bot, guild_channel_id):

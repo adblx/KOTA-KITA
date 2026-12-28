@@ -251,6 +251,40 @@ class CamatSettingsTests(unittest.TestCase):
         self.assertTrue(kb.is_verifier(member(5, Role("Sekretaris")), server))
         self.assertFalse(kb.is_verifier(member(5, Role("Satpol")), server))
 
+        parent = {"label": "Hubungi", "action": "reply", "text": "apa?", "buttons": [
+            {"label": "Info", "action": "reply", "text": "halo"}]}
+        self.assertEqual(send(buttons=[parent]).status_code, 200)
+        deeper = {**parent, "buttons": [parent]}
+        self.assertEqual(send(buttons=[deeper]).status_code, 400)
+        sent.clear()
+        replies = []
+
+        class Response:
+            def is_done(self):
+                return False
+
+            async def send_message(self, text, **kwargs):
+                replies.append((text, kwargs))
+
+        async def press():
+            await jobs._embed_job(Guild(), api.claim_embed_job())
+            first_id = int(sent[0]["view"].children[0].custom_id.split(":")[-1])
+            inter = type("I", (), {"guild": Guild(), "user": None, "response": Response()})()
+            await kb.handle_button(inter, first_id)
+            return [child.item.label for child in replies[0][1]["view"].children]
+
+        self.assertEqual(asyncio.run(press()), ["Info"])
+
+        many = [Role(f"Game {n}") for n in range(45)]
+        for number, role in enumerate(many):
+            role.id = number
+
+        async def pages():
+            return [[child.label for child in kb.RoleRemover(server, many, page).children] for page in (0, 2)]
+
+        first_page, last_page = asyncio.run(pages())
+        self.assertEqual((len(first_page), len(last_page), last_page[0]), (22, 7, "Game 40"))
+
         first = api.create_role_request(9, 5, 7)
         self.assertIsNone(api.create_role_request(9, 5, 7))
         self.assertTrue(api.decide_role_request(first, "DITOLAK", 1))

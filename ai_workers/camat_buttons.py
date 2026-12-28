@@ -126,19 +126,59 @@ async def request_role(interaction, role_id: int, channel_id: int):
     await _private(interaction, f"Permintaan role **{role.name}** terkirim. Tunggu verifikasi admin.")
 
 
-async def remove_role(interaction, role_id: int):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    guild = interaction.guild
-    role = guild.get_role(role_id)
-    if role is None or not is_self_service(role, guild):
-        await _private(interaction, "Role ini tidak bisa dilepas.")
-        return
-    try:
-        await interaction.user.remove_roles(role, reason="Dilepas sendiri lewat tombol")
-    except discord.HTTPException:
-        await _private(interaction, "Role gagal dilepas. Hubungi admin.")
-        return
-    await _private(interaction, f"Role **{role.name}** sudah dilepas.")
+ROLES_PER_PAGE = 20
+
+
+class RoleRemover(discord.ui.View):
+    """Satu tombol per role yang bisa dilepas, dengan halaman bila jumlahnya banyak."""
+
+    def __init__(self, guild, roles, page=0):
+        super().__init__(timeout=300)
+        self.guild, self.roles = guild, list(roles)
+        self.pages = max(1, -(-len(self.roles) // ROLES_PER_PAGE))
+        self.page = max(0, min(page, self.pages - 1))
+        start = self.page * ROLES_PER_PAGE
+        for index, role in enumerate(self.roles[start:start + ROLES_PER_PAGE]):
+            self._button(role.name[:80], discord.ButtonStyle.secondary, index // 5, self._remove(role.id))
+        if self.pages > 1:
+            self._button("\u25c0 Sebelumnya", discord.ButtonStyle.primary, 4, self._turn(-1), self.page == 0)
+            self._button("Berikutnya \u25b6", discord.ButtonStyle.primary, 4, self._turn(1),
+                         self.page == self.pages - 1)
+
+    def _button(self, label, style, row, callback, disabled=False):
+        button = discord.ui.Button(label=label, style=style, row=row, disabled=disabled)
+        button.callback = callback
+        self.add_item(button)
+
+    def _turn(self, step):
+        async def turn(interaction):
+            view = RoleRemover(self.guild, self.roles, self.page + step)
+            await interaction.response.edit_message(content=view.title(), view=view)
+        return turn
+
+    def title(self, note=""):
+        page = f" (halaman {self.page + 1}/{self.pages})" if self.pages > 1 else ""
+        return f"{note}Tekan role yang mau dilepas{page}:"
+
+    def _remove(self, role_id):
+        async def remove(interaction):
+            await interaction.response.defer()
+            role = self.guild.get_role(role_id)
+            if role is None or not is_self_service(role, self.guild):
+                note = "Role ini tidak bisa dilepas.\n"
+            else:
+                try:
+                    await interaction.user.remove_roles(role, reason="Dilepas sendiri lewat tombol")
+                    self.roles = [item for item in self.roles if item.id != role_id]
+                    note = f"Role **{role.name}** sudah dilepas.\n"
+                except discord.HTTPException:
+                    note = "Role gagal dilepas. Hubungi admin.\n"
+            if self.roles:
+                view = RoleRemover(self.guild, self.roles, self.page)
+                await interaction.edit_original_response(content=view.title(note), view=view)
+            else:
+                await interaction.edit_original_response(content=note + "Tidak ada role lain.", view=None)
+        return remove
 
 
 async def handle_button(interaction, button_id: int):
@@ -150,7 +190,8 @@ async def handle_button(interaction, button_id: int):
         await _private(interaction, "Tombol ini sudah tidak aktif.")
         return
     if config["action"] == "reply":
-        await _private(interaction, config["text"][:2000])
+        follow_up = build_view(config.get("buttons"), config.get("ids", []))
+        await _private(interaction, config["text"][:2000], **({"view": follow_up} if follow_up else {}))
     elif config["action"] == "role_add":
         offered = [role for role in (guild.get_role(int(value)) for value in config["roles"])
                    if role and is_self_service(role, guild) and role not in member.roles]
@@ -167,8 +208,8 @@ async def handle_button(interaction, button_id: int):
         if not owned:
             await _private(interaction, "Kamu tidak punya role yang bisa dilepas.")
             return
-        await _private(interaction, "Pilih role yang mau dilepas:",
-                       view=RolePicker("Pilih role", owned, remove_role))
+        view = RoleRemover(guild, owned)
+        await _private(interaction, view.title(), view=view)
 
 
 async def decide(interaction, request_id: int, approve: bool):
