@@ -259,6 +259,8 @@ class CamatSettingsTests(unittest.TestCase):
         sent.clear()
         replies = []
 
+        deleted = []
+
         class Response:
             def is_done(self):
                 return False
@@ -266,12 +268,35 @@ class CamatSettingsTests(unittest.TestCase):
             async def send_message(self, text, **kwargs):
                 replies.append((text, kwargs))
 
+        class Inter:
+            guild, user, response = Guild(), None, Response()
+
+            def __init__(self, number):
+                self.id = number
+
+            async def original_response(self):
+                return type("Msg", (), {"id": self.id})()
+
+            async def delete_original_response(self):
+                deleted.append(self.id)
+
         async def press():
             await jobs._embed_job(Guild(), api.claim_embed_job())
             first_id = int(sent[0]["view"].children[0].custom_id.split(":")[-1])
-            inter = type("I", (), {"guild": Guild(), "user": None, "response": Response()})()
-            await kb.handle_button(inter, first_id)
-            return [child.item.label for child in replies[0][1]["view"].children]
+            kb.REPLY_SECONDS = 0.05
+            try:
+                await kb.handle_button(Inter(100), first_id)
+                await asyncio.sleep(0.15)
+                self.assertEqual(deleted, [])  # bertombol: menunggu ditekan
+                child = replies[0][1]["view"].children[0]
+                press_child = Inter(200)
+                press_child.message = type("Msg", (), {"id": 100})()
+                await child.callback(press_child)
+                await asyncio.sleep(0.15)
+                self.assertEqual(sorted(deleted), [100, 200])
+            finally:
+                kb.REPLY_SECONDS = 10
+            return [child.item.label]
 
         self.assertEqual(asyncio.run(press()), ["Info"])
 

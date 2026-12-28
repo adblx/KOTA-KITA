@@ -71,12 +71,57 @@ def read_buttons(message):
     return buttons, foreign
 
 
+REPLY_SECONDS = 10  # balasan pribadi hilang sendiri setelah ini
+_timers = {}  # nomor pesan pribadi -> tugas penghapusnya
+_waiting = {}  # nomor balasan bertombol -> cara menghapusnya setelah tombol ditekan
+
+
+def _cancel_delete(key):
+    task = _timers.pop(key, None)
+    if task:
+        task.cancel()
+
+
+def _delete_later(key, delete):
+    _cancel_delete(key)
+
+    async def run():
+        await asyncio.sleep(REPLY_SECONDS)
+        _timers.pop(key, None)
+        try:
+            await delete()
+        except discord.HTTPException:
+            pass  # sudah ditutup member atau kedaluwarsa
+
+    _timers[key] = asyncio.create_task(run())
+
+
+def _used(message):
+    """Tombol pada balasan pribadi ditekan: hapus balasan itu 10 detik lagi."""
+    delete = _waiting.pop(getattr(message, "id", None), None)
+    if delete:
+        _delete_later(message.id, delete)
+
+
 async def _private(interaction, text, **kwargs):
+    """Balasan yang hanya dilihat penekan.
+
+    Tanpa tombol: hilang setelah 10 detik. Bertombol: hilang 10 detik setelah tombolnya dipakai.
+    """
     kwargs.setdefault("allowed_mentions", discord.AllowedMentions.none())
     if interaction.response.is_done():
-        await interaction.followup.send(text, ephemeral=True, **kwargs)
+        sent = await interaction.followup.send(text, ephemeral=True, wait=True, **kwargs)
+        delete = sent.delete
     else:
         await interaction.response.send_message(text, ephemeral=True, **kwargs)
+        delete = interaction.delete_original_response
+        sent = await interaction.original_response() if "view" in kwargs else interaction
+    if "view" not in kwargs:
+        _delete_later(sent.id, delete)
+        return
+    if len(_waiting) > 500:  # buang catatan lama yang tombolnya tidak pernah ditekan
+        _waiting.pop(next(iter(_waiting)))
+    _waiting[sent.id] = delete
 
 
 class RolePicker(discord.ui.View):
@@ -87,6 +132,7 @@ class RolePicker(discord.ui.View):
             options=[discord.SelectOption(label=role.name[:100], value=str(role.id)) for role in roles[:25]])
 
         async def picked(interaction):
+            _used(interaction.message)
             await on_pick(interaction, int(select.values[0]))
 
         select.callback = picked
@@ -152,6 +198,7 @@ class RoleRemover(discord.ui.View):
 
     def _turn(self, step):
         async def turn(interaction):
+            _cancel_delete(getattr(interaction.message, "id", None))
             view = RoleRemover(self.guild, self.roles, self.page + step)
             await interaction.response.edit_message(content=view.title(), view=view)
         return turn
@@ -162,6 +209,9 @@ class RoleRemover(discord.ui.View):
 
     def _remove(self, role_id):
         async def remove(interaction):
+            key = getattr(interaction.message, "id", None)
+            _cancel_delete(key)
+            _waiting.pop(key, None)
             await interaction.response.defer()
             role = self.guild.get_role(role_id)
             if role is None or not is_self_service(role, self.guild):
@@ -178,6 +228,7 @@ class RoleRemover(discord.ui.View):
                 await interaction.edit_original_response(content=view.title(note), view=view)
             else:
                 await interaction.edit_original_response(content=note + "Tidak ada role lain.", view=None)
+            _delete_later(key, interaction.delete_original_response)
         return remove
 
 
@@ -269,6 +320,7 @@ class ActionButton(discord.ui.DynamicItem[discord.ui.Button], template=r"kk:btn:
         return cls(int(match["id"]), item.label, item.style)
 
     async def callback(self, interaction):
+        _used(interaction.message)
         await handle_button(interaction, self.button_id)
 
 

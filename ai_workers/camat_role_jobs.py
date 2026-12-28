@@ -304,6 +304,9 @@ async def _embed_job(guild, job):
     notes = await _extras(message, data)
     count = len(data.get("buttons") or [])
     sent_with = f" dengan {count} tombol" if count else ""
+    follow_ups = sum(len(button.get("buttons", [])) for button in data.get("buttons") or [])
+    if follow_ups:
+        sent_with += f" dan {follow_ups} tombol lanjutan"
     await asyncio.to_thread(finish_embed_job, job["id"],
                             f"Terkirim ke #{channel.name}{sent_with}." + notes + _tag_report(description))
 
