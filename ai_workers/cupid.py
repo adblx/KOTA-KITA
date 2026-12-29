@@ -40,14 +40,10 @@ def is_staff(member, guild) -> bool:
     return is_verifier(member, guild) or any(name_key(role.name) in STAFF_ROLES for role in member.roles)
 
 
-def has_role(member, name: str) -> bool:
-    wanted = name.strip().casefold()
-    return bool(wanted) and any(role.name.strip().casefold() == wanted for role in getattr(member, "roles", []))
-
-
 async def is_adult(member) -> bool:
-    values, _ = await feature("jodoh")
-    return has_role(member, values["adult_role"])
+    """Sudah punya profil jodoh; form profil hanya menerima usia 18 tahun ke atas."""
+    profile = await db(store.get_profile, member.id) if member else None
+    return bool(profile) and profile["data"]["umur"] >= 18
 
 
 def button(action, key=0, label="", style=discord.ButtonStyle.secondary, row=None):
@@ -133,7 +129,7 @@ async def send_letter(interaction, kind, target_type, target_id, body, anonymous
     if anonymous:
         target = guild.get_member(int(target_id)) if target_type == "user" else None
         if not await is_adult(sender) or (target_type == "user" and not await is_adult(target)):
-            return await reply(interaction, "Surat anonim hanya bisa antar member 18+ terverifikasi. "
+            return await reply(interaction, "Surat anonim hanya bisa antar member yang punya profil cari jodoh (18+). "
                                             "Kirim ulang dengan nama.")
     letter_id = await db(store.add_letter, guild_id=str(guild.id), sender_id=str(sender.id), kind=kind,
                          target_type=target_type, target_id=str(target_id), body=body,
@@ -425,7 +421,7 @@ async def publish_profile(interaction, photo):
     data = _drafts.pop(user.id, None)
     values, _ = await feature("jodoh")
     channel = guild.get_channel(int(values["channel"] or 0))
-    if data is None or channel is None or not await is_adult(user):
+    if data is None or channel is None:
         return await reply(interaction, "Profil tidak bisa dipasang. Coba lagi atau hubungi admin.")
     old = await db(store.get_profile, user.id)
     await db(store.save_profile, user.id, data, photo)
@@ -455,9 +451,7 @@ async def like(interaction, target_id):
     if target_id == user.id:
         return await reply(interaction, "Itu profilmu sendiri.")
     target = guild.get_member(target_id)
-    if not await db(store.get_profile, user.id):
-        return await reply(interaction, "Buat profilmu dulu.")
-    if not await db(store.get_profile, target_id) or target is None or not await is_adult(target):
+    if not await is_adult(target):
         return await reply(interaction, "Profil ini sudah tidak tersedia.")
     await interaction.response.defer(ephemeral=True)
     new, mutual = await db(store.add_like, user.id, target_id)
@@ -499,9 +493,8 @@ async def jodoh_action(interaction, action, key):
         return await reply(interaction, "Profilmu sudah dihapus.")
     if not values["enabled"]:
         return await reply(interaction, "Cari jodoh sedang tidak aktif.")
-    if not has_role(interaction.user, values["adult_role"]):
-        return await reply(interaction, "Fitur ini khusus 18+. Minta admin memverifikasi role "
-                                        f"**{values['adult_role']}** dulu.")
+    if action not in ("create", "edit") and not await is_adult(interaction.user):
+        return await reply(interaction, "Buat profilmu dulu. Cari jodoh hanya untuk usia 18 tahun ke atas.")
     if action in ("create", "edit"):
         await start_profile(interaction)
     elif action == "browse":

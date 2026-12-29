@@ -38,10 +38,9 @@ def features() -> dict:
              "Tulis surat untuk warga lain. Pilih surat private atau public lewat tombol di bawah.")),
         "jodoh": feature(
             "Cari Jodoh (18+)",
-            "Hanya member yang punya role 18+ (diverifikasi admin) yang bisa memakai fitur ini.",
+            "Umur di bawah 18 tahun ditolak saat membuat profil.",
             enabled,
             ("channel", "Channel cari jodoh", "channel", ""),
-            ("adult_role", "Nama role 18+", "text", "18+"),
             ("title", "Judul panel", "text", "💘 CARI JODOH (18+)"),
             ("text", "Isi panel", "multiline", "Buat profilmu lalu temukan teman kenalan.")),
     }

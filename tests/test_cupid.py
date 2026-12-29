@@ -47,8 +47,8 @@ class CupidTests(CamatSettingsTests):
 
         interaction = type("I", (), {"guild": object(), "response": Response(),
                                      "user": type("U", (), {"id": 5, "roles": []})()})()
-        asyncio.run(cupid.handle(interaction, "create", 0))
-        self.assertIn("18+", sent[0])
+        asyncio.run(cupid.handle(interaction, "browse", 0))
+        self.assertIn("18 tahun", sent[0])
 
     def test_views_and_modals_build(self):
         async def build():
