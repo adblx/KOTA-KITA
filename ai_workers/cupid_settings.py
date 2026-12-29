@@ -25,9 +25,6 @@ def features() -> dict:
                 "preview": bool(media), "fields": list(fields)}
 
     result = {
-        "voice": feature(
-            "Voice Channel", "Pak Cupid diam di voice channel ini. Kosong berarti sama dengan Pak Camat.",
-            enabled, ("channel", "Voice channel", "voice", "")),
         "surat": feature(
             "Surat", "Bot memasang pesan panel di channel surat sekitar 30 detik setelah disimpan.",
             enabled,
