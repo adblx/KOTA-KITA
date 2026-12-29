@@ -69,7 +69,7 @@ class CupidTests(CamatSettingsTests):
 
         class Channel(cupid.discord.VoiceChannel):
             id, name = 123456789012345678, "Lobby"
-            guild = type("G", (), {"voice_client": None})()
+            guild = type("G", (), {"id": 1, "voice_client": None})()
 
             def __init__(self):
                 pass
