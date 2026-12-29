@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 
-from ai_workers import camat_welcome
+from ai_workers import camat_welcome, cupid_settings, cupid_store
 from flask import Flask, g, jsonify, request
 
 ROOT = Path(__file__).resolve().parent
@@ -38,6 +38,7 @@ _BOT_RUNTIME_LABELS = (
     ("pak_polisi", "Pak Polisi"),
     ("ai_manager", "AI Manager"),
     ("ai_marketing", "AI Marketing"),
+    ("pak_cupid", "Pak Cupid"),
     ("kota_fm", "KOTA FM"),
     ("telegram_monitor", "KOTA KITA Monitor"),
 )
@@ -301,6 +302,7 @@ def _init_db():
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER NOT NULL
             )
         """)
+        cupid_store.create_tables(con)
         con.execute("CREATE TABLE IF NOT EXISTS cc_buttons (id INTEGER PRIMARY KEY AUTOINCREMENT, config TEXT NOT NULL)")
         con.execute("""
             CREATE TABLE IF NOT EXISTS cc_role_requests (
@@ -786,9 +788,14 @@ def notifications_clear():
     return jsonify({"ok": True, "deleted": deleted})
 
 
+def _schema(bot_id):
+    """Modul skema pengaturan milik satu bot."""
+    return cupid_settings if bot_id == "pak_cupid" else camat_welcome
+
+
 def get_feature(bot_id, feature):
     """Nilai aktif (default + tersimpan) dan media. Dipakai API dan bot."""
-    values = {key: default for key, _, _, default in camat_welcome.features()[feature]["fields"]}
+    values = {key: default for key, _, _, default in _schema(bot_id).features()[feature]["fields"]}
     row = None
     try:
         with _db(timeout=2) as con:
@@ -809,18 +816,29 @@ def _decode_media(value):
     return data, camat_welcome.check_media(data)
 
 
-@app.get("/api/v1/settings/bots/pak_camat")
+_SETTINGS_ROUTE = "/api/v1/settings/bots/<any(pak_camat,pak_cupid):bot_id>"
+
+
+def _options(kind):
+    """Pilihan channel dari daftar yang dikirim Pak Camat."""
+    with _db() as con:
+        rows = con.execute("SELECT id,name FROM cc_channels ORDER BY position").fetchall()
+    return [{"id": row["id"], "name": "#" + row["name"]} for row in rows]
+
+
+@app.get(_SETTINGS_ROUTE)
 @require_roles("Owner", "Developer")
-def camat_settings_list():
+def camat_settings_list(bot_id):
     from ai_workers.role_creation import PERMISSION_LABELS
     result = []
-    for feature, spec in camat_welcome.features().items():
-        values, media = get_feature("pak_camat", feature)
+    for feature, spec in _schema(bot_id).features().items():
+        values, media = get_feature(bot_id, feature)
         item = {
             "id": feature, "name": spec["name"], "hint": spec["hint"], "kind": spec["kind"],
             "has_media": spec["media"], "media_hint": spec["media_hint"], "preview": spec["preview"],
             "saved_media": bool(media),
-            "fields": [{"key": k, "label": label, "type": kind, "value": values[k]}
+            "fields": [{"key": k, "label": label, "type": kind, "value": values[k],
+                        **({"options": _options(kind)} if kind == "channel" else {})}
                        for k, label, kind, _ in spec["fields"]],
         }
         if spec["kind"] == "role_batch":
@@ -838,6 +856,10 @@ def _validated_values(feature, spec, current, incoming):
         if kind == "toggle":
             if not isinstance(value, bool):
                 raise ValueError(f"{label} harus aktif/nonaktif.")
+        elif kind == "channel":
+            value = str(value).strip()
+            if value and not re.fullmatch(r"[0-9]{15,22}", value):
+                raise ValueError(f"{label} tidak valid.")
         elif kind == "command":
             value = str(value).strip().lower()
             if not re.fullmatch(r"[a-z0-9_!.\-]{2,24}", value):
@@ -863,43 +885,44 @@ def _check_commands(feature, values):
             used.add(values[key])
 
 
-@app.put("/api/v1/settings/bots/pak_camat/<feature>")
+@app.put(_SETTINGS_ROUTE + "/<feature>")
 @require_roles("Owner", "Developer")
-def camat_settings_save(feature):
-    spec = camat_welcome.features().get(feature)
+def camat_settings_save(bot_id, feature):
+    spec = _schema(bot_id).features().get(feature)
     if not spec:
         return _json_error("Fitur tidak dikenal.", 404)
     body = request.get_json(silent=True) or {}
-    current, media = get_feature("pak_camat", feature)
+    current, media = get_feature(bot_id, feature)
     try:
         values = _validated_values(feature, spec, current, body.get("values", {}))
-        _check_commands(feature, values)
+        if bot_id == "pak_camat":
+            _check_commands(feature, values)
         if spec["media"] and "media" in body:
             media = _decode_media(body["media"])[0] if body["media"] else None
     except ValueError as exc:
         return _json_error(str(exc), 400)
     with _db() as con:
         con.execute("""
-            INSERT INTO cc_feature_settings(bot_id,feature,data,media) VALUES('pak_camat',?,?,?)
+            INSERT INTO cc_feature_settings(bot_id,feature,data,media) VALUES(?,?,?,?)
             ON CONFLICT(bot_id,feature) DO UPDATE SET data=excluded.data, media=excluded.media,
                 updated_at=CURRENT_TIMESTAMP
-        """, (feature, json.dumps(values, ensure_ascii=False), media))
+        """, (bot_id, feature, json.dumps(values, ensure_ascii=False), media))
     return jsonify({"ok": True})
 
 
-@app.post("/api/v1/settings/bots/pak_camat/<feature>/preview")
+@app.post(_SETTINGS_ROUTE + "/<feature>/preview")
 @require_roles("Owner", "Developer")
-def camat_settings_preview(feature):
-    spec = camat_welcome.features().get(feature)
+def camat_settings_preview(bot_id, feature):
+    spec = _schema(bot_id).features().get(feature)
     if not spec or not spec["preview"]:
         return _json_error("Fitur ini tidak punya preview.", 404)
     body = request.get_json(silent=True) or {}
-    values, media = get_feature("pak_camat", feature)
+    values, media = get_feature(bot_id, feature)
     try:
         values = _validated_values(feature, spec, values, body.get("values", {}))
         if "media" in body:
             media = _decode_media(body["media"])[0] if body["media"] else None
-        text, image, extension = camat_welcome.preview(feature, values, media)
+        text, image, extension = _schema(bot_id).preview(feature, values, media)
     except ValueError as exc:
         return _json_error(str(exc), 400)
     except Exception as exc:

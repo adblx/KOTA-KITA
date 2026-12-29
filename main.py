@@ -45,6 +45,7 @@ BOT_TEST_NAMES = {
     "camat": "Pak Camat",
     "manager": "AI Manager",
     "marketing": "AI Marketing",
+    "cupid": "Pak Cupid",
 }
 
 def retry_delay(attempt: int) -> int:
@@ -120,11 +121,12 @@ def create_bot(label: str, restarting: bool = False):
         "Pak Camat": "bot.camat",
         "AI Manager": "bot.manager",
         "AI Marketing": "bot.marketing",
+        "Pak Cupid": "bot.cupid",
     }
     module_name = module_names[label]
 
     module = importlib.import_module(module_name)
-    if restarting and label in ("Pak Polisi", "Pak Camat"):
+    if restarting and label in ("Pak Polisi", "Pak Camat", "Pak Cupid"):
         module = importlib.reload(module)
 
     if label == "AI Manager":
@@ -611,8 +613,13 @@ async def main() -> None:
     start_control_center_api()
     await asyncio.to_thread(prepare_primary_database)
     labels = ("Pak Polisi", "Pak Camat", "AI Manager", "AI Marketing")
+    cupid_ready = bool(os.getenv("CUPID_TOKEN", "").strip())
+    if cupid_ready:
+        labels = (*labels, "Pak Cupid")
     for label in (*labels, "KOTA FM", "Telegram Monitor"):
         set_bot_runtime_status(label, "offline", "Belum dijalankan oleh supervisor.")
+    if not cupid_ready:
+        set_bot_runtime_status("Pak Cupid", "offline", "CUPID_TOKEN belum diatur.")
     shutdown_event = asyncio.Event()
     tasks = []
     if TEST_MODE:
@@ -630,8 +637,8 @@ async def main() -> None:
             else:
                 selected_labels = tuple(
                     BOT_TEST_NAMES[name]
-                    for name in ("polisi", "camat", "manager", "marketing")
-                    if name in TEST_BOTS
+                    for name in ("polisi", "camat", "manager", "marketing", "cupid")
+                    if name in TEST_BOTS and BOT_TEST_NAMES[name] in labels
                 )
 
         logging.warning(
