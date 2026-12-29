@@ -60,3 +60,28 @@ class CupidTests(CamatSettingsTests):
         asyncio.run(build())
         import bot.cupid
         self.assertEqual(bot.cupid.BOT_METADATA["id"], "pak_cupid")
+
+    def test_voice_setting_and_join(self):
+        saved = self.client.put(BASE + "/voice", headers=self.headers,
+                                json={"values": {"channel": "123456789012345678"}})
+        self.assertEqual(saved.status_code, 200)
+        joined = []
+
+        class Channel(cupid.discord.VoiceChannel):
+            id, name = 123456789012345678, "Lobby"
+            guild = type("G", (), {"voice_client": None})()
+
+            def __init__(self):
+                pass
+
+            async def connect(self, **kwargs):
+                joined.append(kwargs["self_deaf"])
+
+        channel = Channel()
+        guild = type("G", (), {"voice_channels": [channel]})()
+        bot = type("B", (), {"guilds": [guild], "voice_clients": [], "get_channel": lambda self, _: channel})()
+        asyncio.run(cupid.ensure_voice(bot))
+        self.assertEqual(joined, [True])
+        features = self.client.get(BASE, headers=self.headers).get_json()["features"]
+        voice = next(item for item in features if item["id"] == "voice")
+        self.assertEqual(voice["fields"][1]["options"][0]["name"], "🔊 Lobby")

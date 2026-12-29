@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import os
 import random
 
 import discord
@@ -575,8 +576,34 @@ async def ensure_panel(bot, name, factory):
     await db(store.set_panel, name, {**wanted, "message": str(message.id)})
 
 
+async def ensure_voice(bot):
+    """Laporkan daftar voice channel ke aplikasi, lalu pastikan bot ada di voice."""
+    await db(store.set_panel, "voice_list", {"channels": [
+        {"id": str(channel.id), "name": "🔊 " + channel.name}
+        for guild in bot.guilds for channel in guild.voice_channels]})
+    values, _ = await feature("voice")
+    wanted = values["channel"] or os.getenv("CAMAT_VOICE_CHANNEL_ID", "").strip()
+    channel = bot.get_channel(int(wanted)) if wanted.isdigit() else None
+    if not values["enabled"] or not isinstance(channel, discord.VoiceChannel):
+        for voice in list(bot.voice_clients):
+            await voice.disconnect(force=True)
+        return
+    voice = channel.guild.voice_client
+    if voice and voice.is_connected():
+        if voice.channel.id != channel.id:
+            await voice.move_to(channel)
+        return
+    if voice:  # sisa koneksi yang putus
+        await voice.disconnect(force=True)
+    await channel.connect(self_deaf=True, self_mute=True, timeout=30)
+
+
 async def panel_loop(bot):
     while not bot.is_closed():
+        try:
+            await ensure_voice(bot)
+        except Exception:
+            logging.exception("Pak Cupid gagal masuk voice")
         for name, factory in (("surat", surat_panel), ("jodoh", jodoh_panel)):
             try:
                 await ensure_panel(bot, name, factory)

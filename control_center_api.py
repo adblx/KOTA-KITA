@@ -820,7 +820,9 @@ _SETTINGS_ROUTE = "/api/v1/settings/bots/<any(pak_camat,pak_cupid):bot_id>"
 
 
 def _options(kind):
-    """Pilihan channel dari daftar yang dikirim Pak Camat."""
+    """Pilihan channel: teks dari Pak Camat, voice dari Pak Cupid."""
+    if kind == "voice":
+        return cupid_store.get_panel("voice_list").get("channels", [])
     with _db() as con:
         rows = con.execute("SELECT id,name FROM cc_channels ORDER BY position").fetchall()
     return [{"id": row["id"], "name": "#" + row["name"]} for row in rows]
@@ -838,7 +840,7 @@ def camat_settings_list(bot_id):
             "has_media": spec["media"], "media_hint": spec["media_hint"], "preview": spec["preview"],
             "saved_media": bool(media),
             "fields": [{"key": k, "label": label, "type": kind, "value": values[k],
-                        **({"options": _options(kind)} if kind == "channel" else {})}
+                        **({"options": _options(kind)} if kind in ("channel", "voice") else {})}
                        for k, label, kind, _ in spec["fields"]],
         }
         if spec["kind"] == "role_batch":
@@ -856,7 +858,7 @@ def _validated_values(feature, spec, current, incoming):
         if kind == "toggle":
             if not isinstance(value, bool):
                 raise ValueError(f"{label} harus aktif/nonaktif.")
-        elif kind == "channel":
+        elif kind in ("channel", "voice"):
             value = str(value).strip()
             if value and not re.fullmatch(r"[0-9]{15,22}", value):
                 raise ValueError(f"{label} tidak valid.")
