@@ -17,6 +17,7 @@ from ai_workers.cupid_settings import render_letter
 PINK = 0xE75480
 _NOBODY = discord.AllowedMentions.none()
 _drafts: dict[int, dict] = {}  # profil yang sedang diisi
+_offline_checks: dict[int, int] = {}  # server -> berapa kali voice terlihat putus
 
 
 async def feature(name: str):
@@ -575,20 +576,31 @@ async def ensure_voice(bot):
         {"id": str(channel.id), "name": "🔊 " + channel.name}
         for guild in bot.guilds for channel in guild.voice_channels]})
     values, _ = await feature("voice")
-    wanted = values["channel"] or os.getenv("CAMAT_VOICE_CHANNEL_ID", "").strip()
+    wanted = (values["channel"] or os.getenv("CAMAT_VOICE_CHANNEL_ID", "").strip()
+              or os.getenv("VOICE_CHANNEL_ID", "").strip())
     channel = bot.get_channel(int(wanted)) if wanted.isdigit() else None
-    if not values["enabled"] or not isinstance(channel, discord.VoiceChannel):
+    if not values["enabled"]:
         for voice in list(bot.voice_clients):
             await voice.disconnect(force=True)
         return
+    if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+        logging.warning("Pak Cupid: voice channel tidak ditemukan (ID=%s). Pilih di Pengaturan.", wanted or "kosong")
+        return
     voice = channel.guild.voice_client
     if voice and voice.is_connected():
+        _offline_checks.pop(channel.guild.id, None)
         if voice.channel.id != channel.id:
             await voice.move_to(channel)
         return
-    if voice:  # sisa koneksi yang putus
+    if voice:
+        # Beri discord.py kesempatan menyambung sendiri; paksa ulang bila dua kali masih putus.
+        _offline_checks[channel.guild.id] = _offline_checks.get(channel.guild.id, 0) + 1
+        if _offline_checks[channel.guild.id] < 2:
+            return
         await voice.disconnect(force=True)
-    await channel.connect(self_deaf=True, self_mute=True, timeout=30)
+    _offline_checks.pop(channel.guild.id, None)
+    await channel.connect(self_deaf=True, self_mute=True, timeout=30, reconnect=True)
+    logging.info("Pak Cupid masuk voice channel %s.", wanted)
 
 
 async def panel_loop(bot):
