@@ -85,3 +85,11 @@ class CupidTests(CamatSettingsTests):
         other = "/api/v1/settings/bots/ai_manager"
         self.assertEqual(self.client.get(other, headers=self.headers).get_json()["features"], [])
         self.assertEqual(self.client.put(other + "/surat", headers=self.headers, json={}).status_code, 404)
+
+    def test_large_camera_photo_is_shrunk(self):
+        source = io.BytesIO()
+        Image.new("RGB", (6000, 4000), "red").save(source, "JPEG")
+        result = Image.open(io.BytesIO(cupid.shrink_photo(source.getvalue())))
+        self.assertEqual((result.format, result.size), ("JPEG", (1280, 853)))
+        with self.assertRaises(ValueError):
+            cupid.shrink_photo(b"bukan foto")

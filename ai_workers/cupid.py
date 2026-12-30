@@ -8,14 +8,15 @@ import os
 import random
 
 import discord
+from PIL import Image, ImageOps
 
 from ai_workers import cupid_store as store
 from ai_workers.camat_buttons import STAFF_ROLES, is_verifier, name_key
-from ai_workers.camat_welcome import check_media
 from ai_workers.cupid_settings import render_letter
 
 PINK = 0xE75480
 _NOBODY = discord.AllowedMentions.none()
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 _drafts: dict[int, dict] = {}  # profil yang sedang diisi
 _offline_checks: dict[int, int] = {}  # server -> berapa kali voice terlihat putus
 
@@ -321,12 +322,30 @@ def profile_embed(user_id, data, has_photo):
         if data.get(key):
             embed.add_field(name=label, value=data[key], inline=False)
     if has_photo:
-        embed.set_image(url="attachment://foto.png")
+        embed.set_image(url="attachment://foto.jpg")
     return embed
 
 
+def shrink_photo(data: bytes) -> bytes:
+    """Perkecil foto kamera menjadi JPEG maksimal 1280 px agar cepat dipasang."""
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width * image.height > 70_000_000:
+                raise ValueError("Resolusi foto terlalu besar.")
+            image.draft("RGB", (1280, 1280))  # hemat memori untuk JPEG besar
+            picture = ImageOps.exif_transpose(image).convert("RGB")
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("Format tidak dikenali. Pakai JPG atau PNG.") from exc
+    picture.thumbnail((1280, 1280))
+    output = io.BytesIO()
+    picture.save(output, "JPEG", quality=85)
+    return output.getvalue()
+
+
 def photo_file(photo):
-    return [discord.File(io.BytesIO(photo), filename="foto.png")] if photo else []
+    return [discord.File(io.BytesIO(photo), filename="foto.jpg")] if photo else []
 
 
 def text_field(label, value="", limit=100, required=True, paragraph=False):
@@ -387,16 +406,19 @@ async def start_profile(interaction):
         async def done3(done):
             await done.response.defer(ephemeral=True)
             photo = old["photo"] if old else None
-            if upload.component.values:
-                attachment = upload.component.values[0]
-                try:
-                    if attachment.size > 4 * 1024 * 1024:
-                        raise ValueError("Foto maksimal 4 MB.")
-                    photo = await attachment.read()
-                    check_media(photo)
-                except (ValueError, discord.HTTPException) as exc:
-                    return await reply(done, f"Foto ditolak: {exc}")
-            await publish_profile(done, photo)
+            try:
+                if upload.component.values:
+                    attachment = upload.component.values[0]
+                    if attachment.size > MAX_UPLOAD_BYTES:
+                        raise ValueError("Foto maksimal 20 MB.")
+                    photo = await asyncio.to_thread(shrink_photo, await attachment.read())
+                await publish_profile(done, photo)
+            except ValueError as exc:
+                await reply(done, f"Foto ditolak: {exc} Tekan Foto (3/3) lagi.")
+            except Exception:
+                # Tanpa balasan ini Discord akan terus menampilkan loading.
+                logging.exception("Profil gagal dipasang")
+                await reply(done, "Profil gagal dipasang. Coba lagi atau hubungi admin.")
 
         await press.response.send_modal(Form("Profil (3/3)", [upload], done3))
 
