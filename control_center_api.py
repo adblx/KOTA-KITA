@@ -816,7 +816,8 @@ def _decode_media(value):
     return data, camat_welcome.check_media(data)
 
 
-_SETTINGS_ROUTE = "/api/v1/settings/bots/<any(pak_camat,pak_cupid):bot_id>"
+_SETTINGS_ROUTE = "/api/v1/settings/bots/<bot_id>"
+_SETTINGS_BOTS = ("pak_camat", "pak_cupid")  # bot yang sudah punya pengaturan
 
 
 def _options(kind):
@@ -831,7 +832,8 @@ def _options(kind):
 def camat_settings_list(bot_id):
     from ai_workers.role_creation import PERMISSION_LABELS
     result = []
-    for feature, spec in _schema(bot_id).features().items():
+    specs = _schema(bot_id).features() if bot_id in _SETTINGS_BOTS else {}
+    for feature, spec in specs.items():
         values, media = get_feature(bot_id, feature)
         item = {
             "id": feature, "name": spec["name"], "hint": spec["hint"], "kind": spec["kind"],
@@ -888,7 +890,7 @@ def _check_commands(feature, values):
 @app.put(_SETTINGS_ROUTE + "/<feature>")
 @require_roles("Owner", "Developer")
 def camat_settings_save(bot_id, feature):
-    spec = _schema(bot_id).features().get(feature)
+    spec = _schema(bot_id).features().get(feature) if bot_id in _SETTINGS_BOTS else None
     if not spec:
         return _json_error("Fitur tidak dikenal.", 404)
     body = request.get_json(silent=True) or {}
@@ -913,7 +915,7 @@ def camat_settings_save(bot_id, feature):
 @app.post(_SETTINGS_ROUTE + "/<feature>/preview")
 @require_roles("Owner", "Developer")
 def camat_settings_preview(bot_id, feature):
-    spec = _schema(bot_id).features().get(feature)
+    spec = _schema(bot_id).features().get(feature) if bot_id in _SETTINGS_BOTS else None
     if not spec or not spec["preview"]:
         return _json_error("Fitur ini tidak punya preview.", 404)
     body = request.get_json(silent=True) or {}

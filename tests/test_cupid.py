@@ -80,3 +80,8 @@ class CupidTests(CamatSettingsTests):
         with patch.dict("os.environ", {"CUPID_VOICE_CHANNEL_ID": "123456789012345678"}):
             asyncio.run(cupid.ensure_voice(bot))
         self.assertEqual((wanted, joined), ([123456789012345678], [True]))
+
+    def test_bot_without_settings_returns_empty_list(self):
+        other = "/api/v1/settings/bots/ai_manager"
+        self.assertEqual(self.client.get(other, headers=self.headers).get_json()["features"], [])
+        self.assertEqual(self.client.put(other + "/surat", headers=self.headers, json={}).status_code, 404)
