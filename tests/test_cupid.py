@@ -67,7 +67,7 @@ class CupidTests(CamatSettingsTests):
 
         class Channel(cupid.discord.VoiceChannel):
             id, name = 123456789012345678, "Lobby"
-            guild = type("G", (), {"id": 1, "voice_client": None})()
+            guild = type("G", (), {"id": 1, "voice_client": None, "me": None})()
 
             def __init__(self):
                 pass
@@ -93,3 +93,15 @@ class CupidTests(CamatSettingsTests):
         self.assertEqual((result.format, result.size), ("JPEG", (1280, 853)))
         with self.assertRaises(ValueError):
             cupid.shrink_photo(b"bukan foto")
+
+    def test_header_footer_and_thread_title(self):
+        source = io.BytesIO()
+        Image.new("RGB", (300, 200), "red").save(source, "PNG")
+        saved = self.client.put(BASE + "/jodoh_footer", headers=self.headers, json={
+            "values": {"enabled": True, "text": "GANG"}, "media": base64.b64encode(source.getvalue()).decode()})
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        embed = cupid.discord.Embed()
+        files = asyncio.run(cupid.decorate(embed, "jodoh", "Surat #1"))
+        self.assertEqual((embed.footer.text, embed.footer.icon_url, embed.author.name, len(files)),
+                         ("GANG | Surat #1", "attachment://footer.png", None, 1))
+        self.assertEqual(cupid.thread_name("Halo {nama}", "Ei"), "Halo Ei")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import logging
 import os
@@ -13,11 +14,14 @@ from PIL import Image, ImageOps
 from ai_workers import cupid_store as store
 from ai_workers.camat_buttons import STAFF_ROLES, is_verifier, name_key
 from ai_workers.cupid_settings import render_letter
+from ai_workers.camat_welcome import square_icon
 
 PINK = 0xE75480
 _NOBODY = discord.AllowedMentions.none()
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 _drafts: dict[int, dict] = {}  # profil yang sedang diisi
+_forms: dict[int, list] = {}  # pengguna -> pesan form yang masih tampil
+_tasks: set = set()
 _offline_checks: dict[int, int] = {}  # server -> berapa kali voice terlihat putus
 
 
@@ -36,6 +40,54 @@ async def reply(interaction, text=None, **kwargs):
         await interaction.followup.send(text, ephemeral=True, **kwargs)
     else:
         await interaction.response.send_message(text, ephemeral=True, **kwargs)
+
+
+async def decorate(embed, kind: str, suffix: str = "") -> list:
+    """Pasang header/footer dari pengaturan. Kembalikan file ikon yang harus ikut dikirim."""
+    files = []
+    for part in ("header", "footer"):
+        values, media = await feature(f"{kind}_{part}")
+        text = values["text"] if values["enabled"] else ""
+        if part == "footer":
+            text = " | ".join(item for item in (text, suffix) if item)
+        if not text:
+            continue
+        icon = None
+        if values["enabled"] and media:
+            icon = f"attachment://{part}.png"
+            files.append(discord.File(io.BytesIO(await asyncio.to_thread(square_icon, media)), filename=f"{part}.png"))
+        if part == "header":
+            embed.set_author(name=text[:256], icon_url=icon)
+        else:
+            embed.set_footer(text=text[:2048], icon_url=icon)
+    return files
+
+
+def thread_name(template: str, name: str) -> str:
+    return template.replace("{nama}", name)[:100]
+
+
+def remember_form(interaction) -> None:
+    """Catat pesan pribadi berisi form supaya bisa dihapus setelah selesai."""
+    _forms.setdefault(interaction.user.id, []).append(interaction)
+
+
+async def _delete_reply(interaction, delay: float = 0):
+    await asyncio.sleep(delay)
+    try:
+        await interaction.delete_original_response()
+    except discord.HTTPException:
+        pass  # sudah ditutup pengguna atau kedaluwarsa
+
+
+async def finish_form(interaction, text: str) -> None:
+    """Hapus pesan-pesan form, lalu tampilkan konfirmasi yang hilang sendiri."""
+    for old in _forms.pop(interaction.user.id, []):
+        await _delete_reply(old)
+    await reply(interaction, text)
+    task = asyncio.create_task(_delete_reply(interaction, 10))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
 
 
 def is_staff(member, guild) -> bool:
@@ -118,8 +170,8 @@ async def letter_message(guild, letter):
         title = "🔒 Surat private" if letter["kind"] == "private" else "📜 Surat public"
     embed = discord.Embed(title=title, color=PINK)
     embed.set_image(url=f"attachment://surat.{extension}")
-    embed.set_footer(text=f"Surat #{letter['id']} • dari {author}")
-    return embed, discord.File(io.BytesIO(image), filename=f"surat.{extension}")
+    icons = await decorate(embed, "surat", f"Surat #{letter['id']} • dari {author}")
+    return embed, [discord.File(io.BytesIO(image), filename=f"surat.{extension}"), *icons]
 
 
 async def send_letter(interaction, kind, target_type, target_id, body, anonymous, hidden_target=False):
@@ -150,8 +202,8 @@ async def send_letter(interaction, kind, target_type, target_id, body, anonymous
     else:
         who, mentions = f"<@{target_id}>", discord.AllowedMentions(users=[discord.Object(int(target_id))])
     try:
-        embed, file = await letter_message(guild, letter)
-        message = await channel.send(f"💌 Surat untuk {who}", embed=embed, file=file,
+        embed, files = await letter_message(guild, letter)
+        message = await channel.send(f"💌 Surat untuk {who}", embed=embed, files=files,
                                      view=letter_view(letter_id), allowed_mentions=mentions)
     except Exception:
         await db(store.delete_letter, letter_id)
@@ -159,7 +211,7 @@ async def send_letter(interaction, kind, target_type, target_id, body, anonymous
         return await reply(interaction, "Surat gagal dikirim. Hubungi admin.")
     await db(store.set_letter, letter_id, channel_id=str(channel.id), message_id=str(message.id))
     try:
-        await message.create_thread(name=f"💌 Surat untuk {name}"[:100])
+        await message.create_thread(name=thread_name(values["thread_title"], name))
     except discord.HTTPException:
         pass
     if target_type == "user":
@@ -169,7 +221,7 @@ async def send_letter(interaction, kind, target_type, target_id, body, anonymous
                 await member.send(f"💌 Kamu mendapat surat: {message.jump_url}")
             except discord.HTTPException:
                 pass
-    await reply(interaction, f"Surat terkirim: {message.jump_url}")
+    await finish_form(interaction, f"Surat terkirim: {message.jump_url}")
 
 
 def body_field():
@@ -237,6 +289,8 @@ async def choose_kind(interaction):
     second = discord.ui.Button(label="📜 Public", style=discord.ButtonStyle.primary)
     first.callback, second.callback = private, public
     await reply(interaction, "Mau kirim surat apa?", view=view(first, second, timeout=600))
+    _forms.pop(interaction.user.id, None)
+    remember_form(interaction)
 
 
 async def read_letter(interaction, letter):
@@ -248,9 +302,9 @@ async def read_letter(interaction, letter):
     await reply(interaction, embed=embed)
     if not letter["opened"] and is_target(user, letter) and str(user.id) != letter["sender_id"]:
         await db(store.set_letter, letter["id"], opened=1)
-        embed, file = await letter_message(interaction.guild, {**letter, "opened": 1})
+        embed, files = await letter_message(interaction.guild, {**letter, "opened": 1})
         try:
-            await interaction.message.edit(embed=embed, attachments=[file])
+            await interaction.message.edit(embed=embed, attachments=files)
         except discord.HTTPException:
             logging.warning("Gambar surat %s gagal diperbarui", letter["id"])
 
@@ -382,6 +436,8 @@ async def start_profile(interaction):
             "nama": name.component.value, "umur": int(value), "gender": gender.component.values[0],
             "tujuan": goal.component.values[0], "bio": bio.component.value}
         await reply(done, "Langkah 1 dari 3 selesai.", view=next_step("Lanjut (2/3)", second))
+        _forms.pop(done.user.id, None)
+        remember_form(done)
 
     async def second(press):
         home = text_field("Domisili", data.get("domisili"))
@@ -397,6 +453,7 @@ async def start_profile(interaction):
             draft.update(domisili=home.component.value, agama=faith.component.value, pekerjaan=work.component.value,
                          hobi=hobby.component.value, ideal=ideal.component.value)
             await reply(done, "Langkah 2 dari 3 selesai.", view=next_step("Foto (3/3)", third))
+            remember_form(done)
 
         await press.response.send_modal(Form("Profil (2/3)", [home, faith, work, hobby, ideal], done2))
 
@@ -448,25 +505,28 @@ async def publish_profile(interaction, photo):
         return await reply(interaction, "Profil tidak bisa dipasang. Coba lagi atau hubungi admin.")
     old = await db(store.get_profile, user.id)
     await db(store.save_profile, user.id, data, photo)
+    embed = profile_embed(user.id, data, bool(photo))
+    icons = await decorate(embed, "jodoh")
     try:
         message = await channel.send(f"<@{user.id}> sedang mencari kenalan 💘",
-                                     embed=profile_embed(user.id, data, bool(photo)), files=photo_file(photo),
+                                     embed=embed, files=photo_file(photo) + icons,
                                      view=profile_view(user.id), allowed_mentions=_NOBODY)
     except discord.HTTPException:
         return await reply(interaction, "Profil tersimpan tetapi gagal dipasang. Hubungi admin.")
     await remove_profile_post(guild, old)
     thread_id = ""
     try:
-        thread = await message.create_thread(name=f"💘 Kenalan dengan {data['nama']}"[:100])
+        title = thread_name(values["thread_title"], data["nama"])
+        thread = await message.create_thread(name=title)
         thread_id = thread.id
         await thread.send(embed=discord.Embed(
-            title=f"Kenalan dengan {data['nama']}", color=PINK,
+            title=title, color=PINK,
             description=f"Ini ruang kenalan <@{user.id}>. Warga 18+ yang tertarik bisa menyapa di sini. Tetap sopan."),
             allowed_mentions=_NOBODY)
     except discord.HTTPException:
         pass
     await db(store.set_profile_message, user.id, channel.id, message.id, thread_id)
-    await reply(interaction, f"Profil terpasang: {message.jump_url}")
+    await finish_form(interaction, f"Profil terpasang: {message.jump_url}")
 
 
 async def like(interaction, target_id):
@@ -575,6 +635,9 @@ async def ensure_panel(bot, name, factory):
     if not values["enabled"] or not values["channel"]:
         return
     wanted = {"channel": values["channel"], "title": values["title"], "text": values["text"]}
+    for part in ("header", "footer"):
+        extra, media = await feature(f"{name}_{part}")
+        wanted[part] = [extra["enabled"], extra["text"], hashlib.sha256(media or b"").hexdigest()]
     saved = await db(store.get_panel, name)
     if all(saved.get(key) == value for key, value in wanted.items()):
         return
@@ -582,25 +645,44 @@ async def ensure_panel(bot, name, factory):
     if channel is None:
         return
     embed = discord.Embed(title=values["title"], description=values["text"], color=PINK)
+    icons = await decorate(embed, name)
     message = None
     if saved.get("channel") == values["channel"]:
         try:
-            message = await channel.get_partial_message(int(saved["message"])).edit(embed=embed, view=factory())
+            message = await channel.get_partial_message(int(saved["message"])).edit(
+                embed=embed, view=factory(), attachments=icons)
         except discord.NotFound:
             pass
-    message = message or await channel.send(embed=embed, view=factory())
+    message = message or await channel.send(embed=embed, view=factory(), files=icons)
     await db(store.set_panel, name, {**wanted, "message": str(message.id)})
 
 
 async def ensure_voice(bot):
     """Pastikan bot diam di voice channel dari .env."""
-    wanted = (os.getenv("CUPID_VOICE_CHANNEL_ID", "").strip() or os.getenv("CAMAT_VOICE_CHANNEL_ID", "").strip()
-              or os.getenv("VOICE_CHANNEL_ID", "").strip())
-    channel = bot.get_channel(int(wanted)) if wanted.isdigit() else None
-    if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
-        logging.warning("Pak Cupid: voice channel tidak ditemukan (ID=%s). Cek CUPID_VOICE_CHANNEL_ID.",
-                        wanted or "kosong")
+    for variable in ("CUPID_VOICE_CHANNEL_ID", "CAMAT_VOICE_CHANNEL_ID", "VOICE_CHANNEL_ID"):
+        wanted = "".join(char for char in os.getenv(variable, "") if char.isdigit())
+        if wanted:
+            break
+    if not wanted:
+        logging.warning("Pak Cupid voice: CUPID_VOICE_CHANNEL_ID belum diisi di .env.")
         return
+    channel = bot.get_channel(int(wanted))
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(int(wanted))
+        except discord.HTTPException as exc:
+            logging.warning("Pak Cupid voice: channel %s=%s tidak bisa dibuka (%s). Cek ID dan izin Lihat Channel.",
+                            variable, wanted, type(exc).__name__)
+            return
+    if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+        logging.warning("Pak Cupid voice: %s=%s bukan voice channel.", variable, wanted)
+        return
+    me = channel.guild.me
+    if me is not None:
+        allowed = channel.permissions_for(me)
+        if not (allowed.view_channel and allowed.connect):
+            logging.warning("Pak Cupid voice: tidak punya izin Lihat Channel/Hubungkan di %s.", channel.name)
+            return
     voice = channel.guild.voice_client
     if voice and voice.is_connected():
         _offline_checks.pop(channel.guild.id, None)
@@ -614,6 +696,7 @@ async def ensure_voice(bot):
             return
         await voice.disconnect(force=True)
     _offline_checks.pop(channel.guild.id, None)
+    logging.info("Pak Cupid voice: mencoba masuk %s (%s=%s).", channel.name, variable, wanted)
     await channel.connect(self_deaf=True, self_mute=True, timeout=30, reconnect=True)
     logging.info("Pak Cupid masuk voice channel %s.", wanted)
 

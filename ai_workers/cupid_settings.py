@@ -32,15 +32,24 @@ def features() -> dict:
             ("report_channel", "Channel laporan surat (khusus staf)", "channel", ""),
             ("title", "Judul panel", "text", "💌 SURAT WARGA"),
             ("text", "Isi panel", "multiline",
-             "Tulis surat untuk warga lain. Pilih surat private atau public lewat tombol di bawah.")),
+             "Tulis surat untuk warga lain. Pilih surat private atau public lewat tombol di bawah."),
+            ("thread_title", "Judul thread ({nama} = penerima)", "text", "💌 Surat untuk {nama}")),
         "jodoh": feature(
             "Cari Jodoh (18+)",
             "Umur di bawah 18 tahun ditolak saat membuat profil.",
             enabled,
             ("channel", "Channel cari jodoh", "channel", ""),
             ("title", "Judul panel", "text", "💘 CARI JODOH (18+)"),
-            ("text", "Isi panel", "multiline", "Buat profilmu lalu temukan teman kenalan.")),
+            ("text", "Isi panel", "multiline", "Buat profilmu lalu temukan teman kenalan."),
+            ("thread_title", "Judul thread ({nama} = pemilik profil)", "text", "💘 Kenalan dengan {nama}")),
     }
+    for kind, label in (("surat", "Surat"), ("jodoh", "Cari Jodoh")):
+        for part, title in (("header", "Header"), ("footer", "Footer")):
+            result[f"{kind}_{part}"] = {
+                "name": f"{title} {label}", "kind": "form", "media": True, "preview": False,
+                "hint": f"{title} pada pesan {label}. Aktifkan, isi tulisan, lalu simpan.",
+                "media_hint": "Ikon kecil persegi (disarankan 128×128 px). Ikon hanya tampil bila ada tulisan.",
+                "fields": [("enabled", "Aktif", "toggle", False), ("text", f"Tulisan {part}", "text", "KOTA KITA")]}
     for key, (name, _, _) in DESIGNS.items():
         result[key] = feature(
             "Desain " + name, "Upload amplop kosong. Nama penerima ditulis otomatis oleh bot.",
