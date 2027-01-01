@@ -342,7 +342,7 @@ class MarketingCog(commands.Cog):
 
         self.settings = Settings.from_env()
         self.db = Database(self.settings.database_path)
-        self.ai = InferenceClient()
+        self.ai = InferenceClient(role="marketing")
 
         self._audit_locks = {}
         self.audit_max_age_seconds = 24 * 60 * 60
@@ -1592,7 +1592,10 @@ Skema JSON wajib:
                 )
 
             # Konten dibuat sesuai format yang secara eksplisit disetujui Owner.
-            content = await self.generate_marketing_content(
+            from ai_workers.app_approvals import find_draft
+
+            # Bila Owner sudah melihat preview di aplikasi, terbitkan isi yang sama.
+            content = find_draft(title, description) or await self.generate_marketing_content(
                 title,
                 description,
                 expected_channel_id=channel.id,

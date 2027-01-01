@@ -24,6 +24,52 @@ def iso(dt: datetime | None = None) -> str:
     return (dt or utc_now()).isoformat(timespec="seconds")
 
 
+def build_handoff(title: str, description: str, selected_choice: str | None) -> tuple[str, str]:
+    """Tugas Marketing dari proposal Manager sesuai pilihan Owner."""
+    handoff_title, handoff_description = title, description
+    if selected_choice not in {"OWNER_SELECTED_MARKETING", "OWNER_SELECTED_MANAGER"}:
+        # Legacy generic approvals default to the Manager plan.
+        selected_choice = "OWNER_SELECTED_MANAGER"
+
+    source_description = str(description or "")
+    if selected_choice == "OWNER_SELECTED_MARKETING":
+        section_start = "<<<MARKETING_ORIGINAL_START>>>"
+        section_end = "<<<MARKETING_ORIGINAL_END>>>"
+        selected_label = "USULAN ASLI MARKETING"
+        handoff_title = f"Usulan Marketing: {title}"[:180]
+    else:
+        section_start = "<<<MANAGER_PROPOSAL_START>>>"
+        section_end = "<<<MANAGER_PROPOSAL_END>>>"
+        selected_label = "REKOMENDASI MANAGER"
+        handoff_title = f"Usulan Manager: {title}"[:180]
+
+    start_index = source_description.find(section_start)
+    end_index = source_description.find(
+        section_end,
+        start_index + len(section_start),
+    ) if start_index >= 0 else -1
+
+    if start_index >= 0 and end_index > start_index:
+        selected_text = source_description[
+            start_index + len(section_start):end_index
+        ].strip()
+        handoff_description = (
+            "PUBLISH_COMMUNITY_CONTENT\n"
+            f"KEPUTUSAN OWNER: MEMILIH {selected_label}.\n"
+            "INSTRUKSI: Jalankan hanya usulan terpilih di bawah ini. "
+            "Jangan menggabungkan atau menggantinya dengan opsi lain.\n\n"
+            f"{selected_text}"
+        )
+    else:
+        # Preserve the full approved proposal if markers are absent.
+        handoff_description = (
+            "PUBLISH_COMMUNITY_CONTENT\n"
+            f"KEPUTUSAN OWNER: {selected_label}.\n\n"
+            + source_description
+        )
+    return handoff_title, handoff_description
+
+
 class Database:
     def __init__(self, path: Path):
         self.path = path
@@ -637,54 +683,9 @@ class Database:
 
                 if existing is None:
                     marketing_task_id = uuid.uuid4().hex
-                    handoff_title = row["title"]
-                    handoff_description = row["description"]
-                    selected_choice = clean_reason
-
-                    if row["worker"] == "AI Manager Proposal":
-                        if selected_choice not in {
-                            "OWNER_SELECTED_MARKETING",
-                            "OWNER_SELECTED_MANAGER",
-                        }:
-                            # Legacy generic approvals default to the Manager plan.
-                            selected_choice = "OWNER_SELECTED_MANAGER"
-
-                        source_description = str(row["description"] or "")
-                        if selected_choice == "OWNER_SELECTED_MARKETING":
-                            section_start = "<<<MARKETING_ORIGINAL_START>>>"
-                            section_end = "<<<MARKETING_ORIGINAL_END>>>"
-                            selected_label = "USULAN ASLI MARKETING"
-                            handoff_title = f"Usulan Marketing: {row['title']}"[:180]
-                        else:
-                            section_start = "<<<MANAGER_PROPOSAL_START>>>"
-                            section_end = "<<<MANAGER_PROPOSAL_END>>>"
-                            selected_label = "REKOMENDASI MANAGER"
-                            handoff_title = f"Usulan Manager: {row['title']}"[:180]
-
-                        start_index = source_description.find(section_start)
-                        end_index = source_description.find(
-                            section_end,
-                            start_index + len(section_start),
-                        ) if start_index >= 0 else -1
-
-                        if start_index >= 0 and end_index > start_index:
-                            selected_text = source_description[
-                                start_index + len(section_start):end_index
-                            ].strip()
-                            handoff_description = (
-                                "PUBLISH_COMMUNITY_CONTENT\n"
-                                f"KEPUTUSAN OWNER: MEMILIH {selected_label}.\n"
-                                "INSTRUKSI: Jalankan hanya usulan terpilih di bawah ini. "
-                                "Jangan menggabungkan atau menggantinya dengan opsi lain.\n\n"
-                                f"{selected_text}"
-                            )
-                        else:
-                            # Preserve the full approved proposal if markers are absent.
-                            handoff_description = (
-                                "PUBLISH_COMMUNITY_CONTENT\n"
-                                f"KEPUTUSAN OWNER: {selected_label}.\n\n"
-                                + source_description
-                            )
+                    handoff_title, handoff_description = build_handoff(
+                        row["title"], row["description"], clean_reason
+                    )
 
                     # Buat task turunan untuk Marketing
                     con.execute(
@@ -756,7 +757,8 @@ class Database:
                                     "source_task_id": row["task_id"],
                                     "worker": "Marketing",
                                     "approval_status": "APPROVED",
-                                    "owner_selection": selected_choice,
+                                    "owner_selection": clean_reason if clean_reason == "OWNER_SELECTED_MARKETING"
+                                    else "OWNER_SELECTED_MANAGER",
                                 },
                                 ensure_ascii=False,
                             ),
@@ -831,6 +833,15 @@ class Database:
                    ORDER BY j.created_at"""
             ).fetchall()
         return [r["approval_id"] for r in rows]
+
+    def list_approved_role_jobs(self) -> list[str]:
+        """Disetujui (mis. dari aplikasi) tetapi belum dikerjakan."""
+        with self.connect() as con:
+            rows = con.execute(
+                """SELECT j.approval_id FROM role_creation_jobs j JOIN approvals a USING(approval_id)
+                   WHERE j.status='PENDING' AND a.status='APPROVED' ORDER BY j.created_at"""
+            ).fetchall()
+        return [row["approval_id"] for row in rows]
 
     def recover_role_creation_jobs(self) -> list[str]:
         """Return approved jobs safe to execute; quarantine interrupted CREATING jobs."""

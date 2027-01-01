@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 
-from ai_workers import camat_welcome, cupid_settings, cupid_store
+from ai_workers import app_ai, app_approvals, camat_welcome, cupid_settings, cupid_store
 from flask import Flask, g, jsonify, request
 
 ROOT = Path(__file__).resolve().parent
@@ -518,6 +518,10 @@ def require_roles(*roles):
             return fn(*args, **kwargs)
         return wrapped
     return decorator
+
+
+app_approvals.register(app, require_roles, lambda: _db(timeout=5), _json_error)
+app_ai.register(app, require_roles, _json_error)
 
 
 @app.get("/")

@@ -14,7 +14,7 @@ from ai_workers.config import CAMAT_ASK_CHANNEL_ID
 
 
 log = logging.getLogger(__name__)
-_client = InferenceClient()
+_client = InferenceClient(role="camat")
 _last_reply: dict[tuple[int, int], float] = {}
 _CHANNEL_COOLDOWN_SECONDS = 5
 _HISTORY_LIMIT = 8

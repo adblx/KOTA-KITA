@@ -326,6 +326,10 @@ async def _run(bot, guild_channel_id):
                 await asyncio.to_thread(publish_channels, _sendable_channels(guild))
                 await asyncio.to_thread(publish_roles, _requestable_roles(guild))
             tick += 1
+            service = getattr(bot, "role_creation_service", None)
+            if service and tick % 5 == 0:  # role yang disetujui lewat aplikasi
+                for approval_id in await asyncio.to_thread(service.db.list_approved_role_jobs):
+                    await service.execute_approved(approval_id, None)
             role_job = await asyncio.to_thread(claim_role_job)
             if role_job:
                 await _role_job(guild, role_job)

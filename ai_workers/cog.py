@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import types
 
 import discord
 from discord.ext import commands, tasks
@@ -249,7 +250,7 @@ class AIWorkerCog(commands.Cog):
         self.settings = settings
         self.db = db
         self.alternatives = AlternativeService(bot, db, settings)
-        self.inference = InferenceClient()
+        self.inference = InferenceClient(role="manager")
         self._auto_processing_reports: set[tuple[str, int]] = set()
 
     async def cog_load(self) -> None:
@@ -1035,6 +1036,26 @@ class AIWorkerCog(commands.Cog):
                 "Manager gagal mengirim notifikasi kegagalan kepada Owner."
             )
 
+    async def handle_app_rejections(self) -> None:
+        from . import app_approvals
+
+        for approval_id, reason in app_approvals.take_rejections():
+            channel = None
+            if self.settings.approval_channel_id:
+                channel = self.bot.get_channel(self.settings.approval_channel_id)
+
+            async def send(content, _channel=channel, **kwargs):
+                if _channel is not None:
+                    await _channel.send(content)
+
+            # Pengganti interaksi Discord: pemberitahuan masuk ke channel approval.
+            interaction = types.SimpleNamespace(
+                user=discord.Object(id=self.settings.owner_id),
+                response=types.SimpleNamespace(is_done=lambda: True),
+                followup=types.SimpleNamespace(send=send),
+            )
+            await self.alternatives.on_rejected(interaction, approval_id, reason)
+
     # ==================================================
     # AUTOMATIC MARKETING REPORT MONITOR
     # ==================================================
@@ -1042,6 +1063,10 @@ class AIWorkerCog(commands.Cog):
     @tasks.loop(seconds=30)
     async def monitor_marketing_reports(self):
         """Pick up finalized Marketing reports without requiring an Owner command."""
+        try:
+            await self.handle_app_rejections()
+        except Exception:
+            logging.exception("Manager gagal memproses penolakan dari aplikasi.")
         try:
             with self.db.connect() as con:
                 rows = con.execute(

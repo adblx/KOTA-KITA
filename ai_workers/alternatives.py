@@ -35,7 +35,7 @@ class AlternativeService:
         self.db = db
         self.settings = settings
         self.model = OllamaClient(settings)
-        self.remote_model = InferenceClient()
+        self.remote_model = InferenceClient(role="manager")
 
     async def on_rejected(
         self,
