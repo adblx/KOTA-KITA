@@ -10,7 +10,6 @@ from dotenv import load_dotenv
 
 from ai_workers.config import Settings
 from ai_workers.database import Database
-from bot.voice_presence import join_silent_voice
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = ROOT / ".env"
@@ -31,7 +30,6 @@ def create_manager_bot():
     @bot.event
     async def on_ready():
         logging.info("Bot Manager online ✅ sebagai %s (ID: %s)", bot.user, bot.user.id if bot.user else "unknown")
-        await join_silent_voice(bot, "Bot Manager")
 
     @bot.event
     async def on_command_error(ctx, error):

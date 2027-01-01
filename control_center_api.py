@@ -403,7 +403,7 @@ def _event_dict(row):
 
 
 def _record_diagnostic(level, source, operation, code, message, endpoint="", scope="system"):
-    safe_message = str(message)[:500]
+    safe_message = str(message)[:2000]
     safe_endpoint = str(endpoint).split("?", 1)[0][:200]
     try:
         with _db(timeout=0.5) as con:

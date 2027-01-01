@@ -168,6 +168,38 @@ class ManagerChannelSelectionView(discord.ui.View):
                 pass
 
 
+def describe_failure(stage: str, error) -> str:
+    """Ringkas penyebab kegagalan Manager untuk Log aplikasi, tanpa membocorkan kunci."""
+    failures = getattr(error, "failures", None)
+    if failures:
+        detail = " | ".join(
+            f"{item.get('provider', 'Provider')}: {str(item.get('reason', 'tanpa alasan'))[:500]}"
+            for item in failures if isinstance(item, dict)
+        )
+    elif isinstance(error, BaseException):
+        detail = f"{type(error).__name__}: {error}"
+    else:
+        detail = str(error)
+    for name, value in os.environ.items():
+        if len(value) >= 8 and any(word in name.upper() for word in ("KEY", "TOKEN", "SECRET", "PASSWORD")):
+            detail = detail.replace(value, "[DISEMBUNYIKAN]")
+    return f"{stage}. {detail}"
+
+
+def record_manager_failure(ctx, report_id, stage: str, error) -> None:
+    if ctx is not None:
+        ctx.failure_recorded = True
+    try:
+        from control_center_api import _record_diagnostic
+
+        _record_diagnostic(
+            "error", "ai_manager", "analisis_laporan", "MANAGER_ANALYSIS_FAILED",
+            f"Manager gagal (laporan #{report_id}): {describe_failure(stage, error)}",
+        )
+    except Exception:
+        logging.exception("Penyebab kegagalan Manager tidak bisa disimpan ke log aplikasi.")
+
+
 class _AutomaticManagerContext:
     """Minimal Context adapter for running the existing Manager analysis from a task."""
 
@@ -1040,7 +1072,10 @@ class AIWorkerCog(commands.Cog):
             report_id = int(row["report_id"])
             try:
                 report = json.loads(row["report_json"])
-            except (TypeError, ValueError, json.JSONDecodeError):
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                record_manager_failure(
+                    None, report_id, "Data laporan Marketing rusak", exc
+                )
                 logging.error(
                     "Manager menemukan laporan Marketing dengan JSON rusak: guild=%s report=%s",
                     guild_id, report_id,
@@ -1085,6 +1120,7 @@ class AIWorkerCog(commands.Cog):
                 continue
 
             self._auto_processing_reports.add(key)
+            auto_ctx = None
             try:
                 channel = None
                 if self.settings.approval_channel_id:
@@ -1108,6 +1144,11 @@ class AIWorkerCog(commands.Cog):
                 await self.manager_analyze.callback(self, auto_ctx)
 
                 if auto_ctx.failed:
+                    if not getattr(auto_ctx, "failure_recorded", False):
+                        record_manager_failure(
+                            auto_ctx, report_id, "Analisis tidak selesai",
+                            auto_ctx.messages[-1] if auto_ctx.messages else "tanpa keterangan",
+                        )
                     failure = "Manager analysis melaporkan kegagalan; periksa log/channel approval."
                     self.db.finish_manager_report(
                         guild_id, report_id, success=False,
@@ -1130,6 +1171,11 @@ class AIWorkerCog(commands.Cog):
                     guild_id, report_id, type(exc).__name__,
                 )
                 failure = type(exc).__name__
+                if not getattr(auto_ctx, "failure_recorded", False):
+                    record_manager_failure(
+                        auto_ctx, report_id,
+                        "Pemrosesan otomatis terhenti", exc,
+                    )
                 self.db.finish_manager_report(
                     guild_id, report_id, success=False,
                     error=failure,
@@ -1241,6 +1287,9 @@ class AIWorkerCog(commands.Cog):
             logging.exception(
                 "Gagal mengambil laporan untuk Manager."
             )
+            record_manager_failure(
+                ctx, getattr(ctx, "manager_report_id", "?"), "Database tidak bisa dibaca", exc
+            )
 
             await ctx.reply(
                 f"Gagal membaca database: {type(exc).__name__}.",
@@ -1292,6 +1341,10 @@ class AIWorkerCog(commands.Cog):
 
         if isinstance(status_report, dict):
             if status_report.get("status") == "AI_PROVIDER_FAILURE":
+                record_manager_failure(
+                    ctx, row["report_id"], "Audit Marketing gagal karena semua AI gagal",
+                    " | ".join(provider_lines) or "Marketing tidak mencatat alasannya.",
+                )
                 await self.send_long(
                     ctx,
                     "**LAPORAN KEGAGALAN PROVIDER AI MARKETING → AI MANAGER**\n"
@@ -1647,6 +1700,9 @@ Balas hanya JSON valid:
             logging.exception(
                 "Analisis independen Manager gagal."
             )
+            record_manager_failure(
+                ctx, row["report_id"], "AI tidak menghasilkan analisis yang valid", exc
+            )
 
             await ctx.send(
                 "Analisis Manager gagal atau respons AI tidak valid. "
@@ -1768,6 +1824,9 @@ Balas hanya JSON valid:
         except Exception as exc:
             logging.exception(
                 "Gagal mengirim proposal Manager."
+            )
+            record_manager_failure(
+                ctx, row["report_id"], "Proposal gagal dikirim ke channel approval", exc
             )
 
             await ctx.send(

@@ -23,7 +23,6 @@ from dotenv import load_dotenv
 from ai_workers.config import Settings, env_int
 from ai_workers.database import Database
 from ai_workers.inference import InferenceClient
-from bot.voice_presence import join_silent_voice
 
 
 # ============================================================
@@ -2091,11 +2090,6 @@ def create_marketing_bot():
             "Bot Marketing online sebagai %s (ID: %s)",
             bot.user,
             bot.user.id if bot.user else "unknown",
-        )
-
-        await join_silent_voice(
-            bot,
-            "Bot Marketing",
         )
 
     @bot.event
