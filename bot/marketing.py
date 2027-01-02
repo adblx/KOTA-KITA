@@ -12,7 +12,7 @@ import logging
 import os
 import re
 import sqlite3
-from datetime import datetime, timezone, timedelta, time as datetime_time
+from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
 
@@ -769,7 +769,8 @@ TUGAS ANALISIS:
 1. Nilai kondisi pertumbuhan dan aktivitas berdasarkan bukti.
 2. Jelaskan apa yang benar-benar diketahui dan apa yang belum bisa disimpulkan.
 3. Identifikasi peluang pengembangan komunitas yang masuk akal.
-4. Susun maksimal 3 kandidat tindakan. Setiap kandidat harus spesifik, gratis,
+4. Susun 1 sampai 3 kandidat tindakan. WAJIB minimal satu, sekecil apa pun (misalnya satu pertanyaan
+   obrolan), karena Owner menerima usulan setiap hari. Setiap kandidat harus spesifik, gratis,
    feasible, terukur, berbeda dari riwayat, dan aman.
    Beri skor komponen integer sesuai batas berikut:
    - bukti: 0–30 (kekuatan dan kecukupan bukti yang tersedia),
@@ -777,10 +778,7 @@ TUGAS ANALISIS:
    - kelayakan: 0–20 (dapat dijalankan dengan kemampuan Marketing saat ini),
    - keterukuran: 0–15 (keberhasilan dapat diamati secara realistis),
    - risiko_dan_kebaruan: 0–10 (risiko rendah dan tidak mengulang tindakan lama).
-   Total dihitung sistem, bukan kamu. Hanya kandidat dengan total minimal 75/100
-   yang boleh diteruskan sebagai usulan. Jangan menaikkan skor demi memenuhi ambang.
-   Jika tidak ada kandidat yang layak, kosongkan prioritas_tindakan dan jelaskan
-   alasan tidak adanya proposal.
+   Total dihitung sistem, bukan kamu. Skor hanya membantu Owner menilai; nilai dengan jujur.
 5. Berikan ide aktivitas yang relevan dengan profil komunitas (gaming/mabar, pertemanan dan obrolan santai, kreator/streamer, kegiatan sosial/event). Perlakukan semuanya sebagai pilar yang mungkin, bukan bukti bahwa anggota menyukai semuanya. Usulkan validasi minat secara sukarela sebelum kampanye besar.
 6. Tentukan deliverable_type untuk setiap prioritas:
    - NATIVE_POLL hanya jika usulan berupa voting/survei dengan 2–10 pilihan tetap yang dapat diklik pada Discord Poll asli.
@@ -806,7 +804,6 @@ RENCANA YANG DITAMPILKAN KE OWNER (isi seperti konsultan yang bicara langsung, b
 - "target_minggu_pertama": angka realistis sesuai jumlah anggota.
 - "jika_gagal": apa yang diubah bila target tidak tercapai (jam atau topik, bukan menambah jumlah posting).
 - Ajak orang dari luar hanya setelah obrolan di dalam sudah hidup.
-- Rencana ini tetap boleh diisi walaupun tidak ada kandidat yang lolos skor.
 
 GAYA JAWABAN:
 - Bahasa Indonesia yang jelas, lugas, dan tidak bertele-tele.
@@ -958,6 +955,20 @@ Skema JSON wajib:
                         "deliverable_type": "TEXT_PUBLICATION",
                     })
 
+        # AI tidak memberi kandidat: contoh posting tetap diajukan supaya ada usulan hari ini.
+        contoh = str(data.get("contoh_posting") or "").strip()[:600]
+        if not normalized_priorities and contoh:
+            normalized_priorities.append({
+                "prioritas": "1",
+                "tindakan": f"Posting pesan ini: {contoh}",
+                "tujuan": "Memancing obrolan",
+                "cara_ukur": "Jumlah anggota yang membalas",
+                "durasi_uji": "1 hari",
+                "skor_total": 0,
+                "layak_diajukan": False,
+                "deliverable_type": "TEXT_PUBLICATION",
+            })
+
         return {
             "format": "structured",
             "analisis": str(
@@ -1036,8 +1047,7 @@ Skema JSON wajib:
 
         proposals = [
             f"• {item.get('tindakan', 'Tindakan belum dirinci')} "
-            f"(skor {item.get('skor_total', 0)}/100, "
-            f"{'diajukan' if item.get('layak_diajukan') else 'tidak diajukan'})"
+            f"(skor {item.get('skor_total', 0)}/100)"
             for item in analysis.get("prioritas_tindakan", [])[:3]
             if isinstance(item, dict)
         ]
@@ -1151,17 +1161,18 @@ Skema JSON wajib:
                         last_started = datetime.fromisoformat(last_run["started_at"])
                     except (TypeError, ValueError):
                         last_started = now - timedelta(days=2)
-                    if (now - last_started).total_seconds() < self.audit_max_age_seconds:
+                    wib = ZoneInfo("Asia/Jakarta")
+                    if last_started.astimezone(wib).date() >= now.astimezone(wib).date():
                         cached = self.load_latest_report(guild.id)
                         logging.info(
-                            "Marketing audit dilewati: batas satu audit per 24 jam; guild=%s status=%s",
+                            "Marketing audit dilewati: hari ini sudah diaudit; guild=%s status=%s",
                             guild.id, last_run["status"],
                         )
                         return cached or {
                             "guild_id": str(guild.id),
                             "marketing_status_report": {
                                 "status": "AUDIT_COOLDOWN",
-                                "reason": "Audit sudah dimulai dalam 24 jam terakhir.",
+                                "reason": "Audit hari ini sudah dijalankan.",
                             },
                         }
                 con.execute(
@@ -1182,38 +1193,6 @@ Skema JSON wajib:
                 report["ai_analysis"] = analysis
                 report["ai_analysis_method"] = self.ai.last_provider or "unknown"
                 report["ai_provider_failures"] = self.ai.last_failures
-                if analysis.get("format") == "structured":
-                    candidates = analysis.get("prioritas_tindakan", [])
-                    eligible = [
-                        item for item in candidates
-                        if isinstance(item, dict) and item.get("layak_diajukan") is True
-                    ]
-                    if not eligible:
-                        highest = max(
-                            (item for item in candidates if isinstance(item, dict)),
-                            key=lambda item: int(item.get("skor_total", 0)),
-                            default=None,
-                        )
-                        report["marketing_status_report"] = {
-                            "status": "COMPLETED_NO_PROPOSAL",
-                            "threshold": MIN_PROPOSAL_SCORE,
-                            "provider_failures": self.ai.last_failures,
-                            "successful_fallback": self.ai.last_provider,
-                            "highest_score": int(highest.get("skor_total", 0)) if highest else None,
-                            "reason": (
-                                "BELOW_THRESHOLD" if highest else
-                                analysis.get("alasan_tidak_ada_proposal", "INSUFFICIENT_EVIDENCE")
-                            ),
-                            "explanation": (
-                                f"Kandidat tertinggi memperoleh {highest.get('skor_total', 0)}/100, "
-                                f"di bawah ambang {MIN_PROPOSAL_SCORE}. "
-                                f"Alasan penilaian: {highest.get('alasan_skor') or 'Skor komponen tidak mencukupi.'}"
-                                if highest else
-                                analysis.get("penjelasan_tidak_ada_proposal")
-                                or "Tidak ditemukan kandidat yang didukung bukti dan layak dijalankan."
-                            ),
-                        }
-
                 logging.info(
                     "Marketing audit analysis generated: guild=%s provider=%s previous_failures=%s",
                     guild.id, self.ai.last_provider, len(self.ai.last_failures),
@@ -1914,16 +1893,11 @@ Skema JSON wajib:
         )
 
     # ========================================================
-    # SCHEDULED AUDIT — SETIAP HARI 00.00 WIB
+    # SCHEDULED AUDIT — SEKALI SETIAP HARI (WIB)
     # ========================================================
 
-    @tasks.loop(
-        time=datetime_time(
-            hour=0,
-            minute=0,
-            tzinfo=ZoneInfo("Asia/Jakarta"),
-        )
-    )
+    # Diperiksa berkala supaya hari yang terlewat (server mati tengah malam) tetap diaudit.
+    @tasks.loop(minutes=15)
     async def scheduled_audit(self):
         for guild in self.bot.guilds:
             try:
@@ -1940,7 +1914,7 @@ Skema JSON wajib:
         await self.bot.wait_until_ready()
 
         logging.info(
-            "Jadwal audit Marketing aktif: setiap hari pukul 00.00 WIB."
+            "Jadwal audit Marketing aktif: sekali setiap hari (WIB)."
         )
     # ========================================================
     # OWNER TASK CONTROL
