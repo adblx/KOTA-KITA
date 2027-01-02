@@ -1,13 +1,20 @@
 from __future__ import annotations
 
+import asyncio
+import io
 import logging
 import discord
 from discord.ui import DynamicItem
 
 from ai_workers.camat_config import (
-    CREATOR_ROLE_NAME, ROLE_CHANNEL_ID, RULES_CHANNEL_ID,
-    SUBS_ROLE_NAME, WELCOME_CHANNEL_ID, OWNER_ID,
+    ROLE_CHANNEL_ID, RULES_CHANNEL_ID, WELCOME_CHANNEL_ID, OWNER_ID,
 )
+from ai_workers import camat_welcome
+from control_center_api import get_feature
+
+
+async def _setting(feature):
+    return await asyncio.to_thread(get_feature, "pak_camat", feature)
 
 async def process_streamer_answer(interaction, answer, member_id, guild_id):
     if interaction.user.id != member_id:
@@ -58,7 +65,8 @@ async def process_streamer_answer(interaction, answer, member_id, guild_id):
 
     result = "Administrasi selesai."
     if answer == "yes":
-        creator_role = discord.utils.get(guild.roles, name=CREATOR_ROLE_NAME)
+        role_values, _ = await _setting("roles")
+        creator_role = discord.utils.get(guild.roles, name=role_values["creator_role"])
         if creator_role is None:
             result = "Role Konten Kreator tidak ditemukan. Hubungi administrator."
         elif creator_role in member.roles:
@@ -74,23 +82,6 @@ async def process_streamer_answer(interaction, answer, member_id, guild_id):
             except discord.HTTPException:
                 logging.exception("Gagal memberikan role Konten Kreator.")
                 result = "Gagal memberikan role Konten Kreator."
-
-    welcome_channel = guild.get_channel(WELCOME_CHANNEL_ID)
-    if welcome_channel is None:
-        try:
-            welcome_channel = await interaction.client.fetch_channel(WELCOME_CHANNEL_ID)
-        except discord.HTTPException:
-            welcome_channel = None
-
-    if isinstance(welcome_channel, discord.TextChannel):
-        try:
-            await welcome_channel.send(
-                f"🎉 Selamat datang {member.mention} di **{guild.name}**!\n"
-                "Semoga betah dan ikut meramaikan komunitas kita.\n"
-                "Administrasi member baru telah selesai."
-            )
-        except discord.HTTPException:
-            logging.exception("Gagal mengirim pengumuman member baru.")
 
     await interaction.followup.send(result, ephemeral=True)
 
@@ -131,46 +122,55 @@ class StreamerQuestion(discord.ui.View):
         self.add_item(StreamerButton("yes", member_id, guild_id))
         self.add_item(StreamerButton("no", member_id, guild_id))
 
-def build_member_dm(member):
+def build_member_dm(member, template=None):
     guild = member.guild
-    rules_link = f"https://discord.com/channels/{guild.id}/{RULES_CHANNEL_ID}"
-    roles_link = f"https://discord.com/channels/{guild.id}/{ROLE_CHANNEL_ID}"
-    return (
-        f"Halo **{member.display_name}**! 👋\n\n"
-        f"Selamat datang di **{guild.name}**!\n\n"
-        "Sebelum mulai beraktivitas, ikuti panduan berikut:\n\n"
-        "📜 **1. Baca peraturan server**\n"
-        f"[Klik di sini]({rules_link})\n\n"
-        "🎭 **2. Ambil role yang kamu inginkan**\n"
-        f"[Klik di sini]({roles_link})\n\n"
-        "🎥 **3. Apakah kamu seorang streamer?**\n"
-        "Pilih salah satu tombol di bawah ini."
+    if template is None:
+        template = get_feature("pak_camat", "dm")[0]["message"]
+    return camat_welcome.fill(
+        template,
+        nama=member.display_name,
+        server=guild.name,
+        peraturan=f"https://discord.com/channels/{guild.id}/{RULES_CHANNEL_ID}",
+        role=f"https://discord.com/channels/{guild.id}/{ROLE_CHANNEL_ID}",
     )
 
 
 async def send_member_dm(member):
+    values, _ = await _setting("dm")
     await member.send(
-        build_member_dm(member),
+        build_member_dm(member, values["message"]),
         view=StreamerQuestion(member.id, member.guild.id)
     )
 
 
 async def send_welcome_announcement(bot, member):
     guild = member.guild
+    values, media = await _setting("welcome")
     channel = guild.get_channel(WELCOME_CHANNEL_ID)
     if channel is None:
         try:
-            channel = await bot.fetch_channel(WELCOME_CHANNEL_ID)
+            channel = await (bot or guild).fetch_channel(WELCOME_CHANNEL_ID)
         except discord.HTTPException:
             channel = None
 
     if not isinstance(channel, discord.TextChannel):
         raise RuntimeError("Channel sambutan tidak ditemukan atau bukan text channel.")
 
+    template = values["message"]
+    if "{nama}" not in template:
+        template += " {nama}"
+    options = {"allowed_mentions": discord.AllowedMentions(everyone=False, roles=False, users=True)}
+    if media:
+        try:
+            avatar = await member.display_avatar.with_size(256).read()
+            image, extension = await asyncio.to_thread(
+                camat_welcome.render, media, avatar, member.display_name)
+            options["file"] = discord.File(io.BytesIO(image), filename=f"welcome.{extension}")
+        except Exception:
+            logging.exception("Gambar sambutan gagal dibuat; mengirim teks saja.")
+
     await channel.send(
-        f"🎉 Selamat datang {member.mention} di **{guild.name}**!\n"
-        "Semoga betah dan ikut meramaikan komunitas kita.\n"
-        "Silakan baca peraturan dan ambil role yang kamu inginkan."
+        camat_welcome.fill(template, nama=member.mention, server=guild.name), **options
     )
 
 
@@ -178,7 +178,8 @@ async def on_member_join(member):
     if member.bot:
         return
 
-    subs_role = discord.utils.get(member.guild.roles, name=SUBS_ROLE_NAME)
+    role_values, _ = await _setting("roles")
+    subs_role = discord.utils.get(member.guild.roles, name=role_values["subs_role"])
     if subs_role is None:
         logging.error("Role Subs tidak ditemukan.")
     else:
@@ -189,6 +190,14 @@ async def on_member_join(member):
         except discord.HTTPException:
             logging.exception("Gagal memberikan role Subs.")
 
+    if (await _setting("welcome"))[0]["enabled"]:
+        try:
+            await send_welcome_announcement(None, member)
+        except (discord.HTTPException, RuntimeError):
+            logging.exception("Gagal mengirim pengumuman member baru.")
+
+    if not (await _setting("dm"))[0]["enabled"]:
+        return
     try:
         await send_member_dm(member)
         logging.info("Panduan administrasi dikirim ke %s.", member)
@@ -196,6 +205,36 @@ async def on_member_join(member):
         logging.warning("DM tidak dapat dikirim ke %s.", member)
     except discord.HTTPException:
         logging.exception("Gagal mengirim DM ke %s.", member)
+
+
+async def on_member_remove(member):
+    if member.bot:
+        return
+    values, media = await camat_welcome.setting_with_media("goodbye")
+    if not values["enabled"]:
+        return
+    channel = member.guild.get_channel(WELCOME_CHANNEL_ID)
+    if not isinstance(channel, discord.TextChannel):
+        logging.error("Channel perpisahan tidak ditemukan.")
+        return
+    template = values["message"]
+    if "{nama}" not in template:
+        template += " {nama}"
+    options = {"allowed_mentions": discord.AllowedMentions.none()}
+    if media:
+        try:
+            avatar = await member.display_avatar.with_size(256).read()
+            image, extension = await asyncio.to_thread(
+                camat_welcome.render, media, avatar, member.display_name, "GOODBYE")
+            options["file"] = discord.File(io.BytesIO(image), filename=f"goodbye.{extension}")
+        except Exception:
+            logging.exception("Gambar perpisahan gagal dibuat; mengirim teks saja.")
+    try:
+        await channel.send(camat_welcome.fill(
+            template, nama=f"**{discord.utils.escape_markdown(member.display_name)}**",
+            server=member.guild.name), **options)
+    except discord.HTTPException:
+        logging.exception("Gagal mengirim pesan perpisahan.")
 
 
 async def handle_resend_commands(bot, message, command):

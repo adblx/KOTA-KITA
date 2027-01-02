@@ -189,8 +189,8 @@ class ControlCenterApiTests(unittest.TestCase):
         response = self.client.get("/api/v1/bots/status", headers=headers)
         self.assertEqual(response.status_code, 200)
         payload = response.get_json()
-        self.assertEqual([bot["name"] for bot in payload["bots"]], ["Pak Camat", "Pak Polisi", "AI Manager", "AI Marketing", "KOTA FM", "KOTA KITA Monitor"])
-        self.assertEqual(payload["bot_count"], 6)
+        self.assertEqual([bot["name"] for bot in payload["bots"]], ["Pak Camat", "Pak Polisi", "AI Manager", "AI Marketing", "Pak Cupid", "KOTA FM", "KOTA KITA Monitor"])
+        self.assertEqual(payload["bot_count"], 7)
         self.assertIsNone(next(bot for bot in payload["bots"] if bot["id"] == "kota_fm")["icon"])
         camat = next(bot for bot in payload["bots"] if bot["key"] == "pak_camat")
         self.assertEqual(camat["status"], "online")
@@ -293,6 +293,8 @@ class ControlCenterApiTests(unittest.TestCase):
         items = self.client.get("/api/v1/notifications", headers=headers).get_json()["notifications"]
         self.assertEqual([i["code"] for i in items], ["BOT_OFFLINE", "BOT_ONLINE", "BOT_RECONNECTING", "BOT_ONLINE"])
         self.assertEqual(items[0]["category"], "fatal")
+        self.assertEqual(items[1]["message"], "Pak Camat berhasil online.")
+        self.assertIn("Penyebab", items[2]["message"])
         with api._db() as con:
             con.execute("UPDATE cc_notifications SET created_at=datetime('now','-8 days') WHERE id=?", (items[-1]["id"],))
         self.assertEqual(len(self.client.get("/api/v1/notifications", headers=headers).get_json()["notifications"]), 3)
@@ -320,7 +322,7 @@ class ControlCenterApiTests(unittest.TestCase):
         ]
         self.assertEqual(len(events), 3)
         self.assertIn("Koneksi terputus.", events[0]["message"])
-        self.assertIn("Discord ready.", events[1]["message"])
+        self.assertNotIn("Discord ready.", events[1]["message"])
         self.assertIn("Proses dihentikan.", events[2]["message"])
 
         notifications = self.client.get("/api/v1/notifications", headers=headers)

@@ -30,7 +30,7 @@ class MarketingScoringTests(unittest.TestCase):
         self.assertFalse(valid)
         self.assertEqual(score, 0)
 
-    def test_manager_only_receives_candidates_at_or_above_threshold(self):
+    def test_manager_receives_every_candidate_best_first(self):
         report = {
             "recommendations": [{
                 "action": "Raw observation must not become a proposal",
@@ -55,7 +55,9 @@ class MarketingScoringTests(unittest.TestCase):
             },
         }
         items = AIWorkerCog.get_marketing_original_proposal_items(report)
-        self.assertEqual([item["proposal"] for item in items], ["Candidate at threshold"])
+        self.assertEqual([item["proposal"] for item in items], [
+            "Candidate at threshold", "Candidate below threshold", "Candidate missing score",
+        ])
         self.assertEqual(items[0]["score"], 75)
 
     def test_rejects_boolean_scores(self):

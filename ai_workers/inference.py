@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import aiohttp
 
-from . import config
+from . import ai_settings, config
 
 
 class InferenceUnavailable(RuntimeError):
@@ -34,7 +34,9 @@ FALLBACK_DELAY_SECONDS = 10
 class InferenceClient:
     """Try each free provider once, in the approved order."""
 
-    def __init__(self, base_url=None, api_key=None, model=None, timeout=None):
+    def __init__(self, base_url=None, api_key=None, model=None, timeout=None, role=None):
+        self.role = role
+        self._explicit_key = api_key
         gemini_base_url = (base_url or config.INFERENCE_BASE_URL).rstrip("/")
         # Older .env files may still contain the OpenAI-compatible suffix.
         if "generativelanguage.googleapis.com" in gemini_base_url:
@@ -71,9 +73,16 @@ class InferenceClient:
             })
         return providers
 
+    def providers_builtin(self):
+        """Tiga AI bawaan dengan kunci terbaru (bisa diganti dari aplikasi)."""
+        primary = dict(self.primary)
+        if self._explicit_key is None:
+            primary["api_key"] = os.environ.get("INFERENCE_API_KEY", config.INFERENCE_API_KEY).strip()
+        return [primary, *self._provider_configs()]
+
     async def _request(self, provider, system, user, max_tokens, json_mode):
         allowed_models = FREE_MODELS.get(provider["name"], set())
-        if provider["model"] not in allowed_models:
+        if not provider.get("custom") and provider["model"] not in allowed_models:
             raise RuntimeError(
                 f"Model {provider['model']!r} tidak ada dalam daftar model gratis yang disetujui."
             )
@@ -116,6 +125,9 @@ class InferenceClient:
                 }
                 if json_mode:
                     payload["response_format"] = {"type": "json_object"}
+                if "gemma-4" in provider["model"] and provider["name"] == "Cloudflare Workers AI":
+                    # Tanpa ini jatah token habis untuk "berpikir" dan jawabannya kosong.
+                    payload["chat_template_kwargs"] = {"enable_thinking": False}
                 headers = {
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {provider['api_key']}",
@@ -159,14 +171,31 @@ class InferenceClient:
             result = result.strip() if isinstance(result, str) else ""
 
         if not result:
-            raise RuntimeError("Provider mengembalikan konten kosong")
+            first = (data.get("candidates") or data.get("choices") or [{}])[0]
+            reason = first.get("finishReason") or first.get("finish_reason") if isinstance(first, dict) else None
+            raise RuntimeError(
+                "Provider mengembalikan konten kosong" + (f" (alasan berhenti: {reason})" if reason else ""))
         return result
+
+    def _log_failure(self, failures):
+        """Tampilkan di Log dan Notifikasi aplikasi; kunci API tidak ikut."""
+        try:
+            from control_center_api import _record_diagnostic
+
+            detail = " | ".join(f"{f['provider']}: {f['reason'][:450]}" for f in failures)
+            for provider in ai_settings.arrange(self.providers_builtin()):
+                if len(provider["api_key"]) >= 8:
+                    detail = detail.replace(provider["api_key"], "[DISEMBUNYIKAN]")
+            _record_diagnostic("error", "ai", self.role or "inference", "AI_ALL_FAILED",
+                               f"Semua AI gagal ({self.role or 'umum'}): {detail or 'tidak ada AI yang aktif'}")
+        except Exception:
+            logging.exception("Kegagalan AI tidak bisa dicatat")
 
     async def chat(self, system, user, max_tokens=None, *, json_mode=True):
         token_limit = max(64, min(4096, int(
             max_tokens if max_tokens is not None else config.INFERENCE_MAX_TOKENS
         )))
-        providers = [self.primary, *self._provider_configs()]
+        providers = ai_settings.arrange(self.providers_builtin(), self.role)
         failures = []
         attempted = 0
         self.last_provider = None
@@ -216,10 +245,11 @@ class InferenceClient:
                 )
 
         self.last_failures = failures
+        self._log_failure(failures)
         summary = "; ".join(
             f"{item['provider']}: {item['reason']}" for item in failures
         )
         raise InferenceUnavailable(
-            "Semua 3 model inference gagal. Audit AI harus dihentikan. " + summary,
+            f"Semua {len(providers)} model inference gagal. Audit AI harus dihentikan. " + summary,
             failures=failures,
         )

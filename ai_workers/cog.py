@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import types
 
 import discord
 from discord.ext import commands, tasks
@@ -168,6 +169,38 @@ class ManagerChannelSelectionView(discord.ui.View):
                 pass
 
 
+def describe_failure(stage: str, error) -> str:
+    """Ringkas penyebab kegagalan Manager untuk Log aplikasi, tanpa membocorkan kunci."""
+    failures = getattr(error, "failures", None)
+    if failures:
+        detail = " | ".join(
+            f"{item.get('provider', 'Provider')}: {str(item.get('reason', 'tanpa alasan'))[:500]}"
+            for item in failures if isinstance(item, dict)
+        )
+    elif isinstance(error, BaseException):
+        detail = f"{type(error).__name__}: {error}"
+    else:
+        detail = str(error)
+    for name, value in os.environ.items():
+        if len(value) >= 8 and any(word in name.upper() for word in ("KEY", "TOKEN", "SECRET", "PASSWORD")):
+            detail = detail.replace(value, "[DISEMBUNYIKAN]")
+    return f"{stage}. {detail}"
+
+
+def record_manager_failure(ctx, report_id, stage: str, error) -> None:
+    if ctx is not None:
+        ctx.failure_recorded = True
+    try:
+        from control_center_api import _record_diagnostic
+
+        _record_diagnostic(
+            "error", "ai_manager", "analisis_laporan", "MANAGER_ANALYSIS_FAILED",
+            f"Manager gagal (laporan #{report_id}): {describe_failure(stage, error)}",
+        )
+    except Exception:
+        logging.exception("Penyebab kegagalan Manager tidak bisa disimpan ke log aplikasi.")
+
+
 class _AutomaticManagerContext:
     """Minimal Context adapter for running the existing Manager analysis from a task."""
 
@@ -217,7 +250,7 @@ class AIWorkerCog(commands.Cog):
         self.settings = settings
         self.db = db
         self.alternatives = AlternativeService(bot, db, settings)
-        self.inference = InferenceClient()
+        self.inference = InferenceClient(role="manager")
         self._auto_processing_reports: set[tuple[str, int]] = set()
 
     async def cog_load(self) -> None:
@@ -409,15 +442,16 @@ class AIWorkerCog(commands.Cog):
         if isinstance(ai_analysis, dict):
             priorities = ai_analysis.get("prioritas_tindakan", [])
             if isinstance(priorities, list):
-                for item in priorities[:3]:
+                ranked = sorted(
+                    (item for item in priorities[:3] if isinstance(item, dict)),
+                    key=lambda item: int(item.get("skor_total", 0)),
+                    reverse=True,
+                )
+                for item in ranked:
                     if not isinstance(item, dict):
                         continue
                     action = str(item.get("tindakan", "")).strip()
-                    if (
-                        not action
-                        or item.get("layak_diajukan") is not True
-                        or int(item.get("skor_total", 0)) < 75
-                    ):
+                    if not action:
                         continue
                     key = action.casefold()
                     if key in seen:
@@ -453,7 +487,7 @@ class AIWorkerCog(commands.Cog):
                 for index, item in enumerate(priorities[:3], start=1):
                     if isinstance(item, dict):
                         action = str(item.get("tindakan", "")).strip()
-                        if action and item.get("layak_diajukan") is True and int(item.get("skor_total", 0)) >= 75:
+                        if action:
                             lines.append(
                                 f"Prioritas AI Marketing {index} [{item.get('skor_total', 0)}/100]: {action}\n"
                                 f"Tujuan: {str(item.get('tujuan', '')).strip()}\n"
@@ -469,15 +503,11 @@ class AIWorkerCog(commands.Cog):
 
     def get_marketing_execution_capabilities(self, guild: discord.Guild) -> dict:
         """Describe only capabilities confirmed by the current Marketing code."""
-        raw_publish_channel_id = os.getenv(
-            "MARKETING_PUBLISH_CHANNEL_ID", ""
-        ).strip()
-        if raw_publish_channel_id and raw_publish_channel_id.isdigit():
-            publish_channel_id = int(raw_publish_channel_id)
-            configuration_source = "MARKETING_PUBLISH_CHANNEL_ID"
-        elif raw_publish_channel_id:
-            publish_channel_id = None
-            configuration_source = "invalid MARKETING_PUBLISH_CHANNEL_ID"
+        from ai_workers.marketing_settings import publish_channel_id as chosen_channel
+
+        publish_channel_id = chosen_channel()
+        if publish_channel_id:
+            configuration_source = "pengaturan aplikasi atau MARKETING_PUBLISH_CHANNEL_ID"
         else:
             publish_channel_id = None
             configuration_source = "belum dikonfigurasi; publikasi dinonaktifkan"
@@ -1003,6 +1033,26 @@ class AIWorkerCog(commands.Cog):
                 "Manager gagal mengirim notifikasi kegagalan kepada Owner."
             )
 
+    async def handle_app_rejections(self) -> None:
+        from . import app_approvals
+
+        for approval_id, reason in app_approvals.take_rejections():
+            channel = None
+            if self.settings.approval_channel_id:
+                channel = self.bot.get_channel(self.settings.approval_channel_id)
+
+            async def send(content, _channel=channel, **kwargs):
+                if _channel is not None:
+                    await _channel.send(content)
+
+            # Pengganti interaksi Discord: pemberitahuan masuk ke channel approval.
+            interaction = types.SimpleNamespace(
+                user=discord.Object(id=self.settings.owner_id),
+                response=types.SimpleNamespace(is_done=lambda: True),
+                followup=types.SimpleNamespace(send=send),
+            )
+            await self.alternatives.on_rejected(interaction, approval_id, reason)
+
     # ==================================================
     # AUTOMATIC MARKETING REPORT MONITOR
     # ==================================================
@@ -1010,6 +1060,10 @@ class AIWorkerCog(commands.Cog):
     @tasks.loop(seconds=30)
     async def monitor_marketing_reports(self):
         """Pick up finalized Marketing reports without requiring an Owner command."""
+        try:
+            await self.handle_app_rejections()
+        except Exception:
+            logging.exception("Manager gagal memproses penolakan dari aplikasi.")
         try:
             with self.db.connect() as con:
                 rows = con.execute(
@@ -1040,7 +1094,10 @@ class AIWorkerCog(commands.Cog):
             report_id = int(row["report_id"])
             try:
                 report = json.loads(row["report_json"])
-            except (TypeError, ValueError, json.JSONDecodeError):
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                record_manager_failure(
+                    None, report_id, "Data laporan Marketing rusak", exc
+                )
                 logging.error(
                     "Manager menemukan laporan Marketing dengan JSON rusak: guild=%s report=%s",
                     guild_id, report_id,
@@ -1085,6 +1142,7 @@ class AIWorkerCog(commands.Cog):
                 continue
 
             self._auto_processing_reports.add(key)
+            auto_ctx = None
             try:
                 channel = None
                 if self.settings.approval_channel_id:
@@ -1108,6 +1166,11 @@ class AIWorkerCog(commands.Cog):
                 await self.manager_analyze.callback(self, auto_ctx)
 
                 if auto_ctx.failed:
+                    if not getattr(auto_ctx, "failure_recorded", False):
+                        record_manager_failure(
+                            auto_ctx, report_id, "Analisis tidak selesai",
+                            auto_ctx.messages[-1] if auto_ctx.messages else "tanpa keterangan",
+                        )
                     failure = "Manager analysis melaporkan kegagalan; periksa log/channel approval."
                     self.db.finish_manager_report(
                         guild_id, report_id, success=False,
@@ -1130,6 +1193,11 @@ class AIWorkerCog(commands.Cog):
                     guild_id, report_id, type(exc).__name__,
                 )
                 failure = type(exc).__name__
+                if not getattr(auto_ctx, "failure_recorded", False):
+                    record_manager_failure(
+                        auto_ctx, report_id,
+                        "Pemrosesan otomatis terhenti", exc,
+                    )
                 self.db.finish_manager_report(
                     guild_id, report_id, success=False,
                     error=failure,
@@ -1241,6 +1309,9 @@ class AIWorkerCog(commands.Cog):
             logging.exception(
                 "Gagal mengambil laporan untuk Manager."
             )
+            record_manager_failure(
+                ctx, getattr(ctx, "manager_report_id", "?"), "Database tidak bisa dibaca", exc
+            )
 
             await ctx.reply(
                 f"Gagal membaca database: {type(exc).__name__}.",
@@ -1292,6 +1363,10 @@ class AIWorkerCog(commands.Cog):
 
         if isinstance(status_report, dict):
             if status_report.get("status") == "AI_PROVIDER_FAILURE":
+                record_manager_failure(
+                    ctx, row["report_id"], "Audit Marketing gagal karena semua AI gagal",
+                    " | ".join(provider_lines) or "Marketing tidak mencatat alasannya.",
+                )
                 await self.send_long(
                     ctx,
                     "**LAPORAN KEGAGALAN PROVIDER AI MARKETING → AI MANAGER**\n"
@@ -1409,10 +1484,9 @@ BATAS KEMAMPUAN MARKETING (WAJIB DIPATUHI):
     bahwa setiap pesan setelah publikasi disebabkan oleh satu post tertentu.
 
 ATURAN KEPUTUSAN:
-14. Kandidat asli Marketing hanya dapat dipertimbangkan jika skor kelayakannya
-    sudah dihitung sistem dan minimal 75/100. Jangan memasukkan kandidat tanpa skor,
-    skor tidak valid, atau skor di bawah 75 sebagai usulan Marketing.
-15. Maksimal satu proposal. Pilih tindakan baru paling sederhana yang sesuai data,
+14. Owner wajib menerima usulan setiap hari. Skor kandidat Marketing adalah bahan
+    penilaian, bukan alasan untuk tidak mengajukan. Jelaskan kelemahannya bila skornya rendah.
+15. Tepat satu proposal. Pilih tindakan baru paling sederhana yang sesuai data,
     berbeda dari riwayat, dan masuk dalam batas kemampuan di atas.
 16. Jika usulan berupa polling dengan pilihan jawaban tetap, pertahankan sebagai
     NATIVE_POLL dan jangan mengubahnya menjadi instruksi memberi reaksi/komentar.
@@ -1420,9 +1494,8 @@ ATURAN KEPUTUSAN:
 17. Prioritas LOW tetap BOLEH dan dapat menghasilkan proposal. Jika ada eksperimen
     baru yang feasible, jelas, terukur secara agregat, dan risikonya rendah,
     ajukan proposal LOW agar Owner yang memutuskan.
-18. Gunakan NONE hanya bila tidak ada tindakan yang sekaligus feasible, relevan,
-    dan cukup berbeda dari tindakan terdahulu. Jangan mengisi proposal kosong
-    sambil menetapkan LOW/MEDIUM/HIGH.
+18. NONE tidak boleh dipakai. Bila data lemah, ajukan eksperimen LOW paling sederhana
+    (misalnya satu pertanyaan obrolan) yang berbeda dari riwayat.
 19. Manager tidak dapat memverifikasi izin efektif Bot Marketing karena botnya
     terpisah. Untuk pesan teks, market destination harus menunjukkan View Channel
     dan Send Messages = YA. Untuk NATIVE_POLL, Marketing juga wajib memverifikasi
@@ -1437,8 +1510,6 @@ KONSISTENSI OUTPUT:
 - Jika priority LOW, MEDIUM, atau HIGH: proposal_title dan proposal_description
   WAJIB terisi jelas; owner_decision_needed harus meminta Owner menyetujui atau
   menolak publikasi satu pesan tersebut.
-- Jika priority NONE: proposal_title dan proposal_description harus string kosong
-  dan owner_decision_needed harus menyatakan tidak ada keputusan yang diperlukan.
 - Jangan gunakan LOW hanya sebagai label observasi tanpa proposal.
 
 Balas hanya JSON valid:
@@ -1446,7 +1517,7 @@ Balas hanya JSON valid:
   "assessment": "Kesimpulan Manager",
   "marketing_evaluation": "Evaluasi kritis dan kelayakan rekomendasi Marketing",
   "marketing_proposal_index": 1,
-  "priority": "HIGH, MEDIUM, LOW, atau NONE",
+  "priority": "HIGH, MEDIUM, atau LOW",
   "reason": "Alasan berdasarkan data, kemampuan bot, dan riwayat",
   "risks": ["risiko 1"],
   "proposal_title": "Judul atau string kosong",
@@ -1647,6 +1718,9 @@ Balas hanya JSON valid:
             logging.exception(
                 "Analisis independen Manager gagal."
             )
+            record_manager_failure(
+                ctx, row["report_id"], "AI tidak menghasilkan analisis yang valid", exc
+            )
 
             await ctx.send(
                 "Analisis Manager gagal atau respons AI tidak valid. "
@@ -1654,6 +1728,21 @@ Balas hanya JSON valid:
                 "Tidak ada proposal yang dibuat."
             )
             return
+
+        # Manager tidak boleh membuat hari tanpa usulan: pakai kandidat terbaik Marketing.
+        if (priority == "NONE" or not title or len(description) < 20) and marketing_original_items:
+            best = marketing_original_items[0]
+            priority = "LOW"
+            title = best["proposal"][:180]
+            description = (
+                f"{best['proposal']}\nTujuan: {best['goal'] or '-'}\n"
+                f"Ukuran keberhasilan: {best['measure'] or '-'}"
+            )[:3500]
+            analysis["reason"] = (
+                str(analysis.get("reason", ""))
+                + " Manager tidak menyusun alternatif, jadi usulan terbaik Marketing tetap diajukan."
+            )
+            analysis["owner_decision_needed"] = "Setujui atau tolak usulan hari ini."
 
         selected_marketing_proposal = marketing_original_items[0] if marketing_original_items else None
         requested_marketing_index = analysis.get("marketing_proposal_index", 1)
@@ -1718,6 +1807,10 @@ Balas hanya JSON valid:
             or not title
             or len(description) < 20
         ):
+            record_manager_failure(
+                ctx, row["report_id"], "Tidak ada usulan hari ini",
+                "Jawaban AI Marketing dan AI Manager tidak berisi usulan yang bisa dibaca.",
+            )
             await ctx.send(
                 "Manager tidak membuat proposal karena belum ada "
                 "tindakan yang cukup didukung data. "
@@ -1768,6 +1861,9 @@ Balas hanya JSON valid:
         except Exception as exc:
             logging.exception(
                 "Gagal mengirim proposal Manager."
+            )
+            record_manager_failure(
+                ctx, row["report_id"], "Proposal gagal dikirim ke channel approval", exc
             )
 
             await ctx.send(

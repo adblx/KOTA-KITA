@@ -12,7 +12,7 @@ import logging
 import os
 import re
 import sqlite3
-from datetime import datetime, timezone, timedelta, time as datetime_time
+from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
 
@@ -23,7 +23,6 @@ from dotenv import load_dotenv
 from ai_workers.config import Settings, env_int
 from ai_workers.database import Database
 from ai_workers.inference import InferenceClient
-from bot.voice_presence import join_silent_voice
 
 
 # ============================================================
@@ -338,12 +337,25 @@ class MarketingBot(commands.Bot):
 
 class MarketingCog(commands.Cog):
 
+    @tasks.loop(minutes=5)
+    async def daily_post_loop(self):
+        from ai_workers.daily_post import run_if_due
+
+        try:
+            await run_if_due()
+        except Exception:
+            logging.exception("Jadwal postingan harian gagal dijalankan")
+
+    @daily_post_loop.before_loop
+    async def before_daily_post(self):
+        await self.bot.wait_until_ready()
+
     def __init__(self, bot):
         self.bot = bot
 
         self.settings = Settings.from_env()
         self.db = Database(self.settings.database_path)
-        self.ai = InferenceClient()
+        self.ai = InferenceClient(role="marketing")
 
         self._audit_locks = {}
         self.audit_max_age_seconds = 24 * 60 * 60
@@ -757,7 +769,8 @@ TUGAS ANALISIS:
 1. Nilai kondisi pertumbuhan dan aktivitas berdasarkan bukti.
 2. Jelaskan apa yang benar-benar diketahui dan apa yang belum bisa disimpulkan.
 3. Identifikasi peluang pengembangan komunitas yang masuk akal.
-4. Susun maksimal 3 kandidat tindakan. Setiap kandidat harus spesifik, gratis,
+4. Susun 1 sampai 3 kandidat tindakan. WAJIB minimal satu, sekecil apa pun (misalnya satu pertanyaan
+   obrolan), karena Owner menerima usulan setiap hari. Setiap kandidat harus spesifik, gratis,
    feasible, terukur, berbeda dari riwayat, dan aman.
    Beri skor komponen integer sesuai batas berikut:
    - bukti: 0–30 (kekuatan dan kecukupan bukti yang tersedia),
@@ -765,10 +778,7 @@ TUGAS ANALISIS:
    - kelayakan: 0–20 (dapat dijalankan dengan kemampuan Marketing saat ini),
    - keterukuran: 0–15 (keberhasilan dapat diamati secara realistis),
    - risiko_dan_kebaruan: 0–10 (risiko rendah dan tidak mengulang tindakan lama).
-   Total dihitung sistem, bukan kamu. Hanya kandidat dengan total minimal 75/100
-   yang boleh diteruskan sebagai usulan. Jangan menaikkan skor demi memenuhi ambang.
-   Jika tidak ada kandidat yang layak, kosongkan prioritas_tindakan dan jelaskan
-   alasan tidak adanya proposal.
+   Total dihitung sistem, bukan kamu. Skor hanya membantu Owner menilai; nilai dengan jujur.
 5. Berikan ide aktivitas yang relevan dengan profil komunitas (gaming/mabar, pertemanan dan obrolan santai, kreator/streamer, kegiatan sosial/event). Perlakukan semuanya sebagai pilar yang mungkin, bukan bukti bahwa anggota menyukai semuanya. Usulkan validasi minat secara sukarela sebelum kampanye besar.
 6. Tentukan deliverable_type untuk setiap prioritas:
    - NATIVE_POLL hanya jika usulan berupa voting/survei dengan 2–10 pilihan tetap yang dapat diklik pada Discord Poll asli.
@@ -783,6 +793,18 @@ ATURAN KEWENANGAN:
 - Semua tindakan yang berdampak pada server harus diajukan sebagai draf untuk ditinjau dan disetujui Owner.
 - Jangan menyatakan tindakan sudah dilakukan.
 
+RENCANA YANG DITAMPILKAN KE OWNER (isi seperti konsultan yang bicara langsung, bukan laporan formal):
+- "analisis": buka dengan keputusanmu, misalnya "Saya tidak akan langsung membuat event besar, karena ...".
+- "cek_dulu": 1-3 hal yang harus dipastikan sebelum percaya pada data. Contoh: angka 0 pesan bisa berarti server
+  sepi, bot baru di-restart, atau bot tidak bisa melihat channel obrolan. Kosongkan jika datanya sudah meyakinkan.
+- "eksperimen": 3-4 langkah untuk 7 hari, masing-masing satu kalimat dengan hari atau jam dan ukuran yang jelas.
+  Utamakan yang kecil: pertanyaan ringan, jadwal mabar tetap, ajakan pribadi oleh pengurus ke 5-10 anggota
+  (bukan DM massal), pengurus menjawab lebih dulu. Sesuaikan dengan data, jangan menyalin contoh mentah-mentah.
+- "contoh_posting": satu pesan siap kirim untuk langkah pertama, santai, tanpa mention, bisa dijawab beberapa kata.
+- "target_minggu_pertama": angka realistis sesuai jumlah anggota.
+- "jika_gagal": apa yang diubah bila target tidak tercapai (jam atau topik, bukan menambah jumlah posting).
+- Ajak orang dari luar hanya setelah obrolan di dalam sudah hidup.
+
 GAYA JAWABAN:
 - Bahasa Indonesia yang jelas, lugas, dan tidak bertele-tele.
 - Hindari mengulang angka yang sudah jelas di laporan kecuali angka itu menjadi bukti analisis.
@@ -792,7 +814,12 @@ GAYA JAWABAN:
 
 Skema JSON wajib:
 {
-  "analisis": "kesimpulan kondisi komunitas dalam 2-4 kalimat",
+  "analisis": "keputusan dan alasannya dalam 1-3 kalimat",
+  "cek_dulu": ["hal yang perlu dipastikan dan caranya"],
+  "eksperimen": ["langkah konkret 7 hari"],
+  "contoh_posting": "teks pesan siap kirim",
+  "target_minggu_pertama": "target terukur",
+  "jika_gagal": "apa yang diubah",
   "temuan": [
     "fakta atau hipotesis yang diberi label dan disertai bukti"
   ],
@@ -834,7 +861,8 @@ Skema JSON wajib:
             + json.dumps(report, ensure_ascii=False, indent=2)
         )
 
-        result = await self.ai.chat(system, prompt)
+        # Rencana lengkap tidak muat di batas token bawaan; JSON yang terpotong tidak bisa dibaca.
+        result = await self.ai.chat(system, prompt, max_tokens=3000)
 
         if not isinstance(result, str) or len(result.strip()) < 30:
             raise ValueError(
@@ -927,11 +955,30 @@ Skema JSON wajib:
                         "deliverable_type": "TEXT_PUBLICATION",
                     })
 
+        # AI tidak memberi kandidat: contoh posting tetap diajukan supaya ada usulan hari ini.
+        contoh = str(data.get("contoh_posting") or "").strip()[:600]
+        if not normalized_priorities and contoh:
+            normalized_priorities.append({
+                "prioritas": "1",
+                "tindakan": f"Posting pesan ini: {contoh}",
+                "tujuan": "Memancing obrolan",
+                "cara_ukur": "Jumlah anggota yang membalas",
+                "durasi_uji": "1 hari",
+                "skor_total": 0,
+                "layak_diajukan": False,
+                "deliverable_type": "TEXT_PUBLICATION",
+            })
+
         return {
             "format": "structured",
             "analisis": str(
                 data.get("analisis", "")
             )[:1200],
+            "cek_dulu": clean_list(data.get("cek_dulu", []), 3),
+            "eksperimen": clean_list(data.get("eksperimen", []), 4),
+            "contoh_posting": str(data.get("contoh_posting") or "")[:600],
+            "target_minggu_pertama": str(data.get("target_minggu_pertama") or "")[:300],
+            "jika_gagal": str(data.get("jika_gagal") or "")[:300],
             "temuan": clean_list(
                 data.get("temuan", []), 5
             ),
@@ -969,96 +1016,48 @@ Skema JSON wajib:
         sections = []
 
         if analysis.get("analisis"):
+            sections.append(analysis["analisis"].strip())
+
+        if analysis.get("cek_dulu"):
             sections.append(
-                "**Analisis:**\n"
-                + analysis["analisis"].strip()
+                "**Cek dulu**\n"
+                + "\n".join(f"• {item}" for item in analysis["cek_dulu"])
             )
 
-        if analysis.get("temuan"):
-            items = "\n".join(
-                f"• {item}"
-                for item in analysis["temuan"][:5]
-            )
-
+        if analysis.get("eksperimen"):
             sections.append(
-                "**Temuan:**\n" + items
-            )
-
-        if analysis.get("peluang"):
-            items = "\n".join(
-                f"• {item}"
-                for item in analysis["peluang"][:4]
-            )
-
-            sections.append(
-                "**Peluang Pengembangan:**\n" + items
-            )
-
-        priorities = analysis.get(
-            "prioritas_tindakan",
-            [],
-        )
-
-        if priorities:
-            priority_sections = []
-
-            for index, item in enumerate(
-                priorities[:3],
-                start=1,
-            ):
-                if not isinstance(item, dict):
-                    priority_sections.append(
-                        f"**{index}. {item}**"
-                    )
-                    continue
-
-                block = [
-                    f"**{index}. {item.get('tindakan', 'Tindakan belum dirinci')}**"
-                ]
-
-                if item.get("tujuan"):
-                    block.append(
-                        f"• **Tujuan:** {item['tujuan']}"
-                    )
-
-                if item.get("cara_ukur"):
-                    block.append(
-                        f"• **Ukuran Keberhasilan:** {item['cara_ukur']}"
-                    )
-
-                if item.get("durasi_uji"):
-                    block.append(
-                        f"• **Durasi Uji:** {item['durasi_uji']}"
-                    )
-                block.append(
-                    f"• **Skor Kelayakan:** {item.get('skor_total', 0)}/100 "
-                    f"({'LOLOS' if item.get('layak_diajukan') else 'TIDAK LOLOS'} ambang {MIN_PROPOSAL_SCORE})"
+                "**Eksperimen 7 hari**\n"
+                + "\n".join(
+                    f"{number}. {item}"
+                    for number, item in enumerate(analysis["eksperimen"], start=1)
                 )
-
-                priority_sections.append(
-                    "\n".join(block)
-                )
-
-            sections.append(
-                "**Prioritas Tindakan (Usulan, Belum Dijalankan):**\n\n"
-                + "\n\n".join(priority_sections)
             )
 
-        if analysis.get("data_tambahan"):
-            items = "\n".join(
-                f"• {item}"
-                for item in analysis["data_tambahan"][:5]
+        if analysis.get("contoh_posting"):
+            quoted = "\n".join(
+                f"> {line}" for line in analysis["contoh_posting"].strip().splitlines()
             )
+            sections.append("**Contoh posting pertama**\n" + quoted)
 
+        if analysis.get("target_minggu_pertama"):
+            target = "**Target minggu pertama:** " + analysis["target_minggu_pertama"].strip()
+            if analysis.get("jika_gagal"):
+                target += "\n**Kalau tidak tercapai:** " + analysis["jika_gagal"].strip()
+            sections.append(target)
+
+        proposals = [
+            f"• {item.get('tindakan', 'Tindakan belum dirinci')} "
+            f"(skor {item.get('skor_total', 0)}/100)"
+            for item in analysis.get("prioritas_tindakan", [])[:3]
+            if isinstance(item, dict)
+        ]
+        if proposals:
             sections.append(
-                "**Data yang Perlu Dikumpulkan:**\n" + items
+                "**Usulan (belum dijalankan)**\n" + "\n".join(proposals)
             )
 
         if analysis.get("keterbatasan"):
-            sections.append(
-                "**Keterbatasan:**\n"
-                + analysis["keterbatasan"].strip()
-            )
+            sections.append("*Belum bisa disimpulkan: " + analysis["keterbatasan"].strip() + "*")
 
         return "\n\n".join(sections) or "Analisis tidak tersedia."
 
@@ -1092,18 +1091,6 @@ Skema JSON wajib:
                     f"  - <#{channel['channel_id']}>: "
                     f"{channel['messages']} pesan"
                 )
-
-        lines.extend([
-            "",
-            "**REKOMENDASI AWAL BERBASIS DATA**",
-        ])
-
-        for item in report.get("recommendations", [])[:4]:
-            lines.append(
-                f"• **[{item['priority']}] {item['finding']}**\n"
-                f"  Saran: {item['action']}\n"
-                f"  Bukti: {item['evidence']}"
-            )
 
         analysis = report.get("ai_analysis")
 
@@ -1174,17 +1161,18 @@ Skema JSON wajib:
                         last_started = datetime.fromisoformat(last_run["started_at"])
                     except (TypeError, ValueError):
                         last_started = now - timedelta(days=2)
-                    if (now - last_started).total_seconds() < self.audit_max_age_seconds:
+                    wib = ZoneInfo("Asia/Jakarta")
+                    if last_started.astimezone(wib).date() >= now.astimezone(wib).date():
                         cached = self.load_latest_report(guild.id)
                         logging.info(
-                            "Marketing audit dilewati: batas satu audit per 24 jam; guild=%s status=%s",
+                            "Marketing audit dilewati: hari ini sudah diaudit; guild=%s status=%s",
                             guild.id, last_run["status"],
                         )
                         return cached or {
                             "guild_id": str(guild.id),
                             "marketing_status_report": {
                                 "status": "AUDIT_COOLDOWN",
-                                "reason": "Audit sudah dimulai dalam 24 jam terakhir.",
+                                "reason": "Audit hari ini sudah dijalankan.",
                             },
                         }
                 con.execute(
@@ -1205,38 +1193,6 @@ Skema JSON wajib:
                 report["ai_analysis"] = analysis
                 report["ai_analysis_method"] = self.ai.last_provider or "unknown"
                 report["ai_provider_failures"] = self.ai.last_failures
-                if analysis.get("format") == "structured":
-                    candidates = analysis.get("prioritas_tindakan", [])
-                    eligible = [
-                        item for item in candidates
-                        if isinstance(item, dict) and item.get("layak_diajukan") is True
-                    ]
-                    if not eligible:
-                        highest = max(
-                            (item for item in candidates if isinstance(item, dict)),
-                            key=lambda item: int(item.get("skor_total", 0)),
-                            default=None,
-                        )
-                        report["marketing_status_report"] = {
-                            "status": "COMPLETED_NO_PROPOSAL",
-                            "threshold": MIN_PROPOSAL_SCORE,
-                            "provider_failures": self.ai.last_failures,
-                            "successful_fallback": self.ai.last_provider,
-                            "highest_score": int(highest.get("skor_total", 0)) if highest else None,
-                            "reason": (
-                                "BELOW_THRESHOLD" if highest else
-                                analysis.get("alasan_tidak_ada_proposal", "INSUFFICIENT_EVIDENCE")
-                            ),
-                            "explanation": (
-                                f"Kandidat tertinggi memperoleh {highest.get('skor_total', 0)}/100, "
-                                f"di bawah ambang {MIN_PROPOSAL_SCORE}. "
-                                f"Alasan penilaian: {highest.get('alasan_skor') or 'Skor komponen tidak mencukupi.'}"
-                                if highest else
-                                analysis.get("penjelasan_tidak_ada_proposal")
-                                or "Tidak ditemukan kandidat yang didukung bukti dan layak dijalankan."
-                            ),
-                        }
-
                 logging.info(
                     "Marketing audit analysis generated: guild=%s provider=%s previous_failures=%s",
                     guild.id, self.ai.last_provider, len(self.ai.last_failures),
@@ -1257,9 +1213,12 @@ Skema JSON wajib:
                 report["ai_analysis"] = {
                     "format": "text",
                     "isi": (
-                        "Analisis Gemini tidak tersedia. "
-                        "Laporan ini hanya memuat observasi faktual; "
-                        "tidak ada strategi otomatis yang ditetapkan."
+                        "AI tidak bisa dihubungi, jadi belum ada rencana untuk laporan ini.\n\n"
+                        "**Cek dulu**\n"
+                        "• Buka aplikasi → Pengaturan → Pengaturan AI, lalu tekan Tes di tiap AI. "
+                        "Penyebab gagalnya ada di Log.\n"
+                        "• Kalau angka pesan 0, pastikan bot bisa melihat channel obrolan. "
+                        "Data hanya dihitung selama bot menyala."
                     ),
                 }
 
@@ -1547,6 +1506,9 @@ Skema JSON wajib:
                     raise PermissionError(
                         "Task memuat metadata Direct Owner tanpa penanda otorisasi yang sah."
                     )
+                from ai_workers.marketing_settings import publish_channel_id
+
+                self.publish_channel_id = publish_channel_id() or self.publish_channel_id
                 if not self.publish_channel_id:
                     raise ValueError(
                         "Publikasi approval-gated dinonaktifkan: Owner belum mengisi "
@@ -1593,7 +1555,10 @@ Skema JSON wajib:
                 )
 
             # Konten dibuat sesuai format yang secara eksplisit disetujui Owner.
-            content = await self.generate_marketing_content(
+            from ai_workers.app_approvals import find_draft
+
+            # Bila Owner sudah melihat preview di aplikasi, terbitkan isi yang sama.
+            content = find_draft(title, description) or await self.generate_marketing_content(
                 title,
                 description,
                 expected_channel_id=channel.id,
@@ -1692,6 +1657,13 @@ Skema JSON wajib:
             )
 
         except Exception as exc:
+            try:
+                from control_center_api import _record_diagnostic
+
+                _record_diagnostic("error", "ai_marketing", "publikasi", "PUBLISH_FAILED",
+                                   f"Marketing gagal mempublikasikan '{title}': {type(exc).__name__}: {exc}")
+            except Exception:
+                logging.exception("Kegagalan publikasi tidak bisa dicatat")
             logging.error(
                 "Pemrosesan tugas Marketing gagal: task=%s error_type=%s",
                 task_id, type(exc).__name__,
@@ -1921,16 +1893,11 @@ Skema JSON wajib:
         )
 
     # ========================================================
-    # SCHEDULED AUDIT — SETIAP HARI 00.00 WIB
+    # SCHEDULED AUDIT — SEKALI SETIAP HARI (WIB)
     # ========================================================
 
-    @tasks.loop(
-        time=datetime_time(
-            hour=0,
-            minute=0,
-            tzinfo=ZoneInfo("Asia/Jakarta"),
-        )
-    )
+    # Diperiksa berkala supaya hari yang terlewat (server mati tengah malam) tetap diaudit.
+    @tasks.loop(minutes=15)
     async def scheduled_audit(self):
         for guild in self.bot.guilds:
             try:
@@ -1947,7 +1914,7 @@ Skema JSON wajib:
         await self.bot.wait_until_ready()
 
         logging.info(
-            "Jadwal audit Marketing aktif: setiap hari pukul 00.00 WIB."
+            "Jadwal audit Marketing aktif: sekali setiap hari (WIB)."
         )
     # ========================================================
     # OWNER TASK CONTROL
@@ -2046,11 +2013,12 @@ Skema JSON wajib:
     async def cog_load(self):
         self.scheduled_audit.start()
         self.process_approved_tasks.start()
+        self.daily_post_loop.start()
 
     async def cog_unload(self):
         tasks_to_wait = []
 
-        for loop in (self.scheduled_audit, self.process_approved_tasks):
+        for loop in (self.scheduled_audit, self.process_approved_tasks, self.daily_post_loop):
             task = loop.get_task()
             if task is not None:
                 loop.cancel()
@@ -2091,11 +2059,6 @@ def create_marketing_bot():
             "Bot Marketing online sebagai %s (ID: %s)",
             bot.user,
             bot.user.id if bot.user else "unknown",
-        )
-
-        await join_silent_voice(
-            bot,
-            "Bot Marketing",
         )
 
     @bot.event
