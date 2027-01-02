@@ -795,6 +795,19 @@ ATURAN KEWENANGAN:
 - Semua tindakan yang berdampak pada server harus diajukan sebagai draf untuk ditinjau dan disetujui Owner.
 - Jangan menyatakan tindakan sudah dilakukan.
 
+RENCANA YANG DITAMPILKAN KE OWNER (isi seperti konsultan yang bicara langsung, bukan laporan formal):
+- "analisis": buka dengan keputusanmu, misalnya "Saya tidak akan langsung membuat event besar, karena ...".
+- "cek_dulu": 1-3 hal yang harus dipastikan sebelum percaya pada data. Contoh: angka 0 pesan bisa berarti server
+  sepi, bot baru di-restart, atau bot tidak bisa melihat channel obrolan. Kosongkan jika datanya sudah meyakinkan.
+- "eksperimen": 3-4 langkah untuk 7 hari, masing-masing satu kalimat dengan hari atau jam dan ukuran yang jelas.
+  Utamakan yang kecil: pertanyaan ringan, jadwal mabar tetap, ajakan pribadi oleh pengurus ke 5-10 anggota
+  (bukan DM massal), pengurus menjawab lebih dulu. Sesuaikan dengan data, jangan menyalin contoh mentah-mentah.
+- "contoh_posting": satu pesan siap kirim untuk langkah pertama, santai, tanpa mention, bisa dijawab beberapa kata.
+- "target_minggu_pertama": angka realistis sesuai jumlah anggota.
+- "jika_gagal": apa yang diubah bila target tidak tercapai (jam atau topik, bukan menambah jumlah posting).
+- Ajak orang dari luar hanya setelah obrolan di dalam sudah hidup.
+- Rencana ini tetap boleh diisi walaupun tidak ada kandidat yang lolos skor.
+
 GAYA JAWABAN:
 - Bahasa Indonesia yang jelas, lugas, dan tidak bertele-tele.
 - Hindari mengulang angka yang sudah jelas di laporan kecuali angka itu menjadi bukti analisis.
@@ -804,7 +817,12 @@ GAYA JAWABAN:
 
 Skema JSON wajib:
 {
-  "analisis": "kesimpulan kondisi komunitas dalam 2-4 kalimat",
+  "analisis": "keputusan dan alasannya dalam 1-3 kalimat",
+  "cek_dulu": ["hal yang perlu dipastikan dan caranya"],
+  "eksperimen": ["langkah konkret 7 hari"],
+  "contoh_posting": "teks pesan siap kirim",
+  "target_minggu_pertama": "target terukur",
+  "jika_gagal": "apa yang diubah",
   "temuan": [
     "fakta atau hipotesis yang diberi label dan disertai bukti"
   ],
@@ -846,7 +864,8 @@ Skema JSON wajib:
             + json.dumps(report, ensure_ascii=False, indent=2)
         )
 
-        result = await self.ai.chat(system, prompt)
+        # Rencana lengkap tidak muat di batas token bawaan; JSON yang terpotong tidak bisa dibaca.
+        result = await self.ai.chat(system, prompt, max_tokens=3000)
 
         if not isinstance(result, str) or len(result.strip()) < 30:
             raise ValueError(
@@ -944,6 +963,11 @@ Skema JSON wajib:
             "analisis": str(
                 data.get("analisis", "")
             )[:1200],
+            "cek_dulu": clean_list(data.get("cek_dulu", []), 3),
+            "eksperimen": clean_list(data.get("eksperimen", []), 4),
+            "contoh_posting": str(data.get("contoh_posting") or "")[:600],
+            "target_minggu_pertama": str(data.get("target_minggu_pertama") or "")[:300],
+            "jika_gagal": str(data.get("jika_gagal") or "")[:300],
             "temuan": clean_list(
                 data.get("temuan", []), 5
             ),
@@ -981,96 +1005,49 @@ Skema JSON wajib:
         sections = []
 
         if analysis.get("analisis"):
+            sections.append(analysis["analisis"].strip())
+
+        if analysis.get("cek_dulu"):
             sections.append(
-                "**Analisis:**\n"
-                + analysis["analisis"].strip()
+                "**Cek dulu**\n"
+                + "\n".join(f"• {item}" for item in analysis["cek_dulu"])
             )
 
-        if analysis.get("temuan"):
-            items = "\n".join(
-                f"• {item}"
-                for item in analysis["temuan"][:5]
-            )
-
+        if analysis.get("eksperimen"):
             sections.append(
-                "**Temuan:**\n" + items
-            )
-
-        if analysis.get("peluang"):
-            items = "\n".join(
-                f"• {item}"
-                for item in analysis["peluang"][:4]
-            )
-
-            sections.append(
-                "**Peluang Pengembangan:**\n" + items
-            )
-
-        priorities = analysis.get(
-            "prioritas_tindakan",
-            [],
-        )
-
-        if priorities:
-            priority_sections = []
-
-            for index, item in enumerate(
-                priorities[:3],
-                start=1,
-            ):
-                if not isinstance(item, dict):
-                    priority_sections.append(
-                        f"**{index}. {item}**"
-                    )
-                    continue
-
-                block = [
-                    f"**{index}. {item.get('tindakan', 'Tindakan belum dirinci')}**"
-                ]
-
-                if item.get("tujuan"):
-                    block.append(
-                        f"• **Tujuan:** {item['tujuan']}"
-                    )
-
-                if item.get("cara_ukur"):
-                    block.append(
-                        f"• **Ukuran Keberhasilan:** {item['cara_ukur']}"
-                    )
-
-                if item.get("durasi_uji"):
-                    block.append(
-                        f"• **Durasi Uji:** {item['durasi_uji']}"
-                    )
-                block.append(
-                    f"• **Skor Kelayakan:** {item.get('skor_total', 0)}/100 "
-                    f"({'LOLOS' if item.get('layak_diajukan') else 'TIDAK LOLOS'} ambang {MIN_PROPOSAL_SCORE})"
+                "**Eksperimen 7 hari**\n"
+                + "\n".join(
+                    f"{number}. {item}"
+                    for number, item in enumerate(analysis["eksperimen"], start=1)
                 )
-
-                priority_sections.append(
-                    "\n".join(block)
-                )
-
-            sections.append(
-                "**Prioritas Tindakan (Usulan, Belum Dijalankan):**\n\n"
-                + "\n\n".join(priority_sections)
             )
 
-        if analysis.get("data_tambahan"):
-            items = "\n".join(
-                f"• {item}"
-                for item in analysis["data_tambahan"][:5]
+        if analysis.get("contoh_posting"):
+            quoted = "\n".join(
+                f"> {line}" for line in analysis["contoh_posting"].strip().splitlines()
             )
+            sections.append("**Contoh posting pertama**\n" + quoted)
 
+        if analysis.get("target_minggu_pertama"):
+            target = "**Target minggu pertama:** " + analysis["target_minggu_pertama"].strip()
+            if analysis.get("jika_gagal"):
+                target += "\n**Kalau tidak tercapai:** " + analysis["jika_gagal"].strip()
+            sections.append(target)
+
+        proposals = [
+            f"• {item.get('tindakan', 'Tindakan belum dirinci')} "
+            f"(skor {item.get('skor_total', 0)}/100, "
+            f"{'diajukan' if item.get('layak_diajukan') else 'tidak diajukan'})"
+            for item in analysis.get("prioritas_tindakan", [])[:3]
+            if isinstance(item, dict)
+        ]
+        if proposals:
             sections.append(
-                "**Data yang Perlu Dikumpulkan:**\n" + items
+                "**Usulan (belum dijalankan)**\n" + "\n".join(proposals)
             )
 
         if analysis.get("keterbatasan"):
-            sections.append(
-                "**Keterbatasan:**\n"
-                + analysis["keterbatasan"].strip()
-            )
+            sections.append("*Belum bisa disimpulkan: " + analysis["keterbatasan"].strip() + "*")
 
         return "\n\n".join(sections) or "Analisis tidak tersedia."
 
@@ -1104,18 +1081,6 @@ Skema JSON wajib:
                     f"  - <#{channel['channel_id']}>: "
                     f"{channel['messages']} pesan"
                 )
-
-        lines.extend([
-            "",
-            "**REKOMENDASI AWAL BERBASIS DATA**",
-        ])
-
-        for item in report.get("recommendations", [])[:4]:
-            lines.append(
-                f"• **[{item['priority']}] {item['finding']}**\n"
-                f"  Saran: {item['action']}\n"
-                f"  Bukti: {item['evidence']}"
-            )
 
         analysis = report.get("ai_analysis")
 
@@ -1269,9 +1234,12 @@ Skema JSON wajib:
                 report["ai_analysis"] = {
                     "format": "text",
                     "isi": (
-                        "Analisis Gemini tidak tersedia. "
-                        "Laporan ini hanya memuat observasi faktual; "
-                        "tidak ada strategi otomatis yang ditetapkan."
+                        "AI tidak bisa dihubungi, jadi belum ada rencana untuk laporan ini.\n\n"
+                        "**Cek dulu**\n"
+                        "• Buka aplikasi → Pengaturan → Pengaturan AI, lalu tekan Tes di tiap AI. "
+                        "Penyebab gagalnya ada di Log.\n"
+                        "• Kalau angka pesan 0, pastikan bot bisa melihat channel obrolan. "
+                        "Data hanya dihitung selama bot menyala."
                     ),
                 }
 
