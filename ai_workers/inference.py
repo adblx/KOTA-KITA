@@ -125,6 +125,9 @@ class InferenceClient:
                 }
                 if json_mode:
                     payload["response_format"] = {"type": "json_object"}
+                if "gemma-4" in provider["model"] and provider["name"] == "Cloudflare Workers AI":
+                    # Tanpa ini jatah token habis untuk "berpikir" dan jawabannya kosong.
+                    payload["chat_template_kwargs"] = {"enable_thinking": False}
                 headers = {
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {provider['api_key']}",
@@ -168,7 +171,10 @@ class InferenceClient:
             result = result.strip() if isinstance(result, str) else ""
 
         if not result:
-            raise RuntimeError("Provider mengembalikan konten kosong")
+            first = (data.get("candidates") or data.get("choices") or [{}])[0]
+            reason = first.get("finishReason") or first.get("finish_reason") if isinstance(first, dict) else None
+            raise RuntimeError(
+                "Provider mengembalikan konten kosong" + (f" (alasan berhenti: {reason})" if reason else ""))
         return result
 
     def _log_failure(self, failures):
