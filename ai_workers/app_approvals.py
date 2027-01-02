@@ -14,6 +14,7 @@ from flask import g, jsonify, request
 
 from .config import Settings
 from .database import Database, build_handoff
+from .marketing_settings import publish_channel_id
 
 CHOICES = {"marketing": "OWNER_SELECTED_MARKETING", "manager": "OWNER_SELECTED_MANAGER"}
 ROLE_WORKER = "Discord Role Creation"
@@ -112,7 +113,7 @@ def _history(db):
             SELECT a.status, a.decided_at, a.reason, t.title, t.worker FROM approvals a
             JOIN tasks t USING(task_id) WHERE a.status <> 'PENDING'
             ORDER BY COALESCE(a.decided_at, a.created_at) DESC LIMIT 10""").fetchall()
-    return [{**dict(r), "reason": "" if str(r["reason"]).startswith("OWNER_SELECTED") else (r["reason"] or "")}
+    return [{**dict(r), "reason": "" if str(r["reason"]).startswith(("OWNER_SELECTED", "AUTO_")) else (r["reason"] or "")}
             for r in rows]
 
 
@@ -127,19 +128,19 @@ def _generate(title: str, description: str):
     from bot.marketing import MarketingBot
     from .inference import InferenceClient
 
-    channel = os.getenv("MARKETING_PUBLISH_CHANNEL_ID", "").strip()
-    if not channel.isdigit():
-        raise ValueError("MARKETING_PUBLISH_CHANNEL_ID belum diisi di .env.")
+    channel = publish_channel_id()
+    if not channel:
+        raise ValueError("Channel publikasi Marketing belum dipilih.")
     found = re.findall(r"(?m)^DELIVERABLE_TYPE=(NATIVE_POLL|TEXT_PUBLICATION)\s*$", description)
-    writer = SimpleNamespace(ai=InferenceClient(role="marketing"), publish_channel_id=int(channel))
+    writer = SimpleNamespace(ai=InferenceClient(role="marketing"), publish_channel_id=channel)
     return asyncio.run(MarketingBot.generate_marketing_content(
-        writer, title, description, expected_channel_id=int(channel),
+        writer, title, description, expected_channel_id=channel,
         deliverable_type=found[0] if found else "TEXT_PUBLICATION",
     ))
 
 
 def _channel_name(con_factory) -> str:
-    channel = os.getenv("MARKETING_PUBLISH_CHANNEL_ID", "").strip()
+    channel = str(publish_channel_id() or "")
     with con_factory() as con:
         row = con.execute("SELECT name FROM cc_channels WHERE id=?", (channel,)).fetchone()
     return "#" + row["name"] if row else channel or "belum diatur"
@@ -168,7 +169,8 @@ def register(app, require_roles, db_factory, json_error):
     @app.post("/api/v1/approvals/<approval_id>/preview")
     @require_roles("Owner")
     def approvals_preview(approval_id):
-        option = str((request.get_json(silent=True) or {}).get("option", ""))
+        body = request.get_json(silent=True) or {}
+        option = str(body.get("option", ""))
         _, db = _store()
         row = db.get_approval(approval_id)
         if row is None or row["status"] != "PENDING":
@@ -177,7 +179,8 @@ def register(app, require_roles, db_factory, json_error):
             return json_error("Pengajuan ini tidak punya preview.", 400)
         title, description = _task_for(row, option)
         try:
-            content = _generate(title, description)
+            content = None if body.get("fresh") else find_draft(title, description)
+            content = content or _generate(title, description)
         except Exception as exc:
             logging.exception("Preview approval gagal")
             return json_error(f"Preview gagal dibuat: {exc}"[:1500], 502)

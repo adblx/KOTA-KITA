@@ -16,8 +16,10 @@ import uuid
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
+from types import SimpleNamespace
 
-from ai_workers import app_ai, app_approvals, camat_welcome, cupid_settings, cupid_store
+from ai_workers import (app_ai, app_approvals, app_manager, camat_welcome, cupid_settings, cupid_store,
+                        marketing_settings)
 from flask import Flask, g, jsonify, request
 
 ROOT = Path(__file__).resolve().parent
@@ -370,7 +372,7 @@ def _add_notification(con, level, source, operation, code, message, endpoint):
     if source == "bot_runtime":
         if code not in _BOT_NOTIFICATION_CODES:
             return
-    else:
+    elif code != "APPROVAL_PENDING":
         if level.lower() not in {"error", "critical", "fatal"}:
             return
         # Galat yang sama dan berulang (mis. polling gagal) cukup sekali per 10 menit.
@@ -522,6 +524,20 @@ def require_roles(*roles):
 
 app_approvals.register(app, require_roles, lambda: _db(timeout=5), _json_error)
 app_ai.register(app, require_roles, _json_error)
+app_manager.register(app, require_roles, lambda: _db(timeout=5), _json_error)
+
+
+def save_draft(key, content):
+    with _db(timeout=5) as con:
+        app_approvals._tables(con)
+        con.execute("INSERT OR REPLACE INTO cc_drafts(key,content) VALUES(?,?)",
+                    (key, json.dumps(content, ensure_ascii=False)))
+
+
+def notify_approval(title):
+    with _db(timeout=2) as con:
+        _add_notification(con, "info", "ai_marketing", "approval", "APPROVAL_PENDING",
+                          f"Menunggu persetujuan: {title}"[:500], "")
 
 
 @app.get("/")
@@ -794,6 +810,10 @@ def notifications_clear():
 
 def _schema(bot_id):
     """Modul skema pengaturan milik satu bot."""
+    if bot_id == "ai_marketing":
+        return SimpleNamespace(features=marketing_settings.marketing_features)
+    if bot_id == "ai_manager":
+        return SimpleNamespace(features=marketing_settings.manager_features)
     return cupid_settings if bot_id == "pak_cupid" else camat_welcome
 
 
@@ -821,7 +841,7 @@ def _decode_media(value):
 
 
 _SETTINGS_ROUTE = "/api/v1/settings/bots/<bot_id>"
-_SETTINGS_BOTS = ("pak_camat", "pak_cupid")  # bot yang sudah punya pengaturan
+_SETTINGS_BOTS = ("pak_camat", "pak_cupid", "ai_marketing", "ai_manager")  # bot yang sudah punya pengaturan
 
 
 def _options(kind):
@@ -903,6 +923,8 @@ def camat_settings_save(bot_id, feature):
         values = _validated_values(feature, spec, current, body.get("values", {}))
         if bot_id == "pak_camat":
             _check_commands(feature, values)
+        if bot_id == "ai_marketing":
+            marketing_settings.check_values(values)
         if spec["media"] and "media" in body:
             media = _decode_media(body["media"])[0] if body["media"] else None
     except ValueError as exc:
@@ -1227,9 +1249,11 @@ def drop_role_request(request_id):
         con.execute("DELETE FROM cc_role_requests WHERE id=?", (request_id,))
 
 
-def publish_channels(channels):
+def publish_channels(channels, guild_id=""):
     """Dipakai Pak Camat: daftar channel yang bisa ia kirimi embed."""
     with _db(timeout=2) as con:
+        if guild_id:
+            con.execute("INSERT OR REPLACE INTO cc_meta(key,value) VALUES('guild_id',?)", (str(guild_id),))
         con.execute("DELETE FROM cc_channels")
         con.executemany("INSERT INTO cc_channels(id,name,category,position) VALUES(?,?,?,?)",
                         [(c["id"], c["name"], c["category"], i) for i, c in enumerate(channels)])

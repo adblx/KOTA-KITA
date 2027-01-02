@@ -323,7 +323,7 @@ async def _run(bot, guild_channel_id):
                 continue
             guild = channel.guild
             if tick % 30 == 0:  # daftar channel disegarkan tiap 1 menit
-                await asyncio.to_thread(publish_channels, _sendable_channels(guild))
+                await asyncio.to_thread(publish_channels, _sendable_channels(guild), str(guild.id))
                 await asyncio.to_thread(publish_roles, _requestable_roles(guild))
             tick += 1
             service = getattr(bot, "role_creation_service", None)

@@ -337,6 +337,19 @@ class MarketingBot(commands.Bot):
 
 class MarketingCog(commands.Cog):
 
+    @tasks.loop(minutes=5)
+    async def daily_post_loop(self):
+        from ai_workers.daily_post import run_if_due
+
+        try:
+            await run_if_due()
+        except Exception:
+            logging.exception("Jadwal postingan harian gagal dijalankan")
+
+    @daily_post_loop.before_loop
+    async def before_daily_post(self):
+        await self.bot.wait_until_ready()
+
     def __init__(self, bot):
         self.bot = bot
 
@@ -1546,6 +1559,9 @@ Skema JSON wajib:
                     raise PermissionError(
                         "Task memuat metadata Direct Owner tanpa penanda otorisasi yang sah."
                     )
+                from ai_workers.marketing_settings import publish_channel_id
+
+                self.publish_channel_id = publish_channel_id() or self.publish_channel_id
                 if not self.publish_channel_id:
                     raise ValueError(
                         "Publikasi approval-gated dinonaktifkan: Owner belum mengisi "
@@ -1694,6 +1710,13 @@ Skema JSON wajib:
             )
 
         except Exception as exc:
+            try:
+                from control_center_api import _record_diagnostic
+
+                _record_diagnostic("error", "ai_marketing", "publikasi", "PUBLISH_FAILED",
+                                   f"Marketing gagal mempublikasikan '{title}': {type(exc).__name__}: {exc}")
+            except Exception:
+                logging.exception("Kegagalan publikasi tidak bisa dicatat")
             logging.error(
                 "Pemrosesan tugas Marketing gagal: task=%s error_type=%s",
                 task_id, type(exc).__name__,
@@ -2048,11 +2071,12 @@ Skema JSON wajib:
     async def cog_load(self):
         self.scheduled_audit.start()
         self.process_approved_tasks.start()
+        self.daily_post_loop.start()
 
     async def cog_unload(self):
         tasks_to_wait = []
 
-        for loop in (self.scheduled_audit, self.process_approved_tasks):
+        for loop in (self.scheduled_audit, self.process_approved_tasks, self.daily_post_loop):
             task = loop.get_task()
             if task is not None:
                 loop.cancel()

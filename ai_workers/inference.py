@@ -171,6 +171,20 @@ class InferenceClient:
             raise RuntimeError("Provider mengembalikan konten kosong")
         return result
 
+    def _log_failure(self, failures):
+        """Tampilkan di Log dan Notifikasi aplikasi; kunci API tidak ikut."""
+        try:
+            from control_center_api import _record_diagnostic
+
+            detail = " | ".join(f"{f['provider']}: {f['reason'][:450]}" for f in failures)
+            for provider in ai_settings.arrange(self.providers_builtin()):
+                if len(provider["api_key"]) >= 8:
+                    detail = detail.replace(provider["api_key"], "[DISEMBUNYIKAN]")
+            _record_diagnostic("error", "ai", self.role or "inference", "AI_ALL_FAILED",
+                               f"Semua AI gagal ({self.role or 'umum'}): {detail or 'tidak ada AI yang aktif'}")
+        except Exception:
+            logging.exception("Kegagalan AI tidak bisa dicatat")
+
     async def chat(self, system, user, max_tokens=None, *, json_mode=True):
         token_limit = max(64, min(4096, int(
             max_tokens if max_tokens is not None else config.INFERENCE_MAX_TOKENS
@@ -225,6 +239,7 @@ class InferenceClient:
                 )
 
         self.last_failures = failures
+        self._log_failure(failures)
         summary = "; ".join(
             f"{item['provider']}: {item['reason']}" for item in failures
         )

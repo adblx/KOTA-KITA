@@ -83,5 +83,9 @@ def register(app, require_roles, json_error):
         except KeyError:
             return json_error("AI tidak ditemukan.", 404)
         except Exception as exc:
-            return jsonify({"ok": True, "working": False, "detail": f"{exc}"[:500] or type(exc).__name__})
+            from control_center_api import _record_diagnostic
+
+            detail = f"{exc}"[:500] or type(exc).__name__
+            _record_diagnostic("error", "ai", "tes_ai", "AI_TEST_FAILED", f"Tes AI {provider_id} gagal: {detail}")
+            return jsonify({"ok": True, "working": False, "detail": detail})
         return jsonify({"ok": True, "working": True, "detail": "Menjawab: " + answer[:80]})
